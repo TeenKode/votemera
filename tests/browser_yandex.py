@@ -82,6 +82,7 @@ with tempfile.TemporaryDirectory() as d:
             a.get_by_role('button',name='Экран результатов',exact=True).click()
             expect(a.get_by_label('Скрывать варианты без голосов в длинных списках')).to_be_checked()
             a.get_by_label('Скрывать варианты без голосов в длинных списках').uncheck()
+            a.get_by_label('Автопереключение, секунд (0 — вручную)').fill('0')
             a.get_by_role('button',name='Сохранить оформление').click()
             expect(display.locator('.option-page-label')).to_contain_text('из 14')
             a.get_by_role('button',name='Обзор',exact=True).click()
@@ -89,16 +90,22 @@ with tempfile.TemporaryDirectory() as d:
             expect(display.locator('.option-page-label')).to_contain_text('из 14')
             for _ in range(7):
                 if display.locator('.metric').filter(has_text='Вариант 14').count():break
+                previous=display.locator('.option-page-label').inner_text()
                 display.get_by_role('button',name='Следующая страница').click()
+                expect(display.locator('.option-page-label')).not_to_have_text(previous)
             last=display.locator('.metric').filter(has_text='Вариант 14')
             expect(last.locator('.count')).to_have_text('1')
             expect(a.locator('.overview-long-options')).to_contain_text('Вариант 14')
             display.set_viewport_size({'width':390,'height':844})
+            # Wait for the responsive page plan, not the pre-resize DOM.
+            expect(display.locator('.display-nav')).to_contain_text('/ 4')
             expect(display.locator('.option-page-label')).to_contain_text('из 14')
             assert display.locator('.metric').count()<=4
             for _ in range(7):
                 if display.locator('.metric').filter(has_text='Вариант 14').count():break
+                previous=display.locator('.option-page-label').inner_text()
                 display.get_by_role('button',name='Следующая страница').click()
+                expect(display.locator('.option-page-label')).not_to_have_text(previous)
             expect(display.locator('.metric').filter(has_text='Вариант 14').locator('.count')).to_have_text('1')
             display.set_viewport_size({'width':1280,'height':720})
             expect(a.locator('.overview-kpi').filter(has_text='Получено анкет').locator('strong')).to_have_text('3')
