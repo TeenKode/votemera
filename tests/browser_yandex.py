@@ -58,10 +58,20 @@ with tempfile.TemporaryDirectory() as d:
             expect(display.locator('.total-number')).to_have_text('2',timeout=15000)
             expect(display.get_by_text('Множественный выбор · доля ответивших')).to_be_visible()
             expect(display.locator('.option-page-label')).to_contain_text('из 14')
-            for _ in range(2):display.get_by_role('button',name='Следующая страница').click()
+            for _ in range(7):
+                if display.locator('.metric').filter(has_text='Вариант 14').count():break
+                display.get_by_role('button',name='Следующая страница').click()
             last=display.locator('.metric').filter(has_text='Вариант 14')
             expect(last.locator('.count')).to_have_text('1')
             expect(a.locator('.overview-long-options')).to_contain_text('Вариант 14')
+            display.set_viewport_size({'width':390,'height':844})
+            expect(display.locator('.option-page-label')).to_contain_text('из 14')
+            assert display.locator('.metric').count()<=4
+            for _ in range(7):
+                if display.locator('.metric').filter(has_text='Вариант 14').count():break
+                display.get_by_role('button',name='Следующая страница').click()
+            expect(display.locator('.metric').filter(has_text='Вариант 14').locator('.count')).to_have_text('1')
+            display.set_viewport_size({'width':1280,'height':720})
             expect(a.locator('.overview-kpi').filter(has_text='Получено анкет').locator('strong')).to_have_text('2')
             a.get_by_role('button',name='Экран результатов',exact=True).click()
             expect(a.get_by_role('heading',name='Какие вопросы показывать')).to_be_visible()

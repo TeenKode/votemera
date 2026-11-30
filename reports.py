@@ -43,7 +43,7 @@ def make_report(title,questions,rounds,fmt):
                 for first in range(3,last_row+1,20):
                     end=min(first+19,last_row)
                     chart=BarChart();chart.type='bar';chart.title=f'Варианты {first-2}–{end-2} из {len(q["options"])}'
-                    chart.x_axis.numFmt='0%';chart.x_axis.scaling.max=1
+                    chart.y_axis.numFmt='0%';chart.y_axis.scaling.max=1
                     chart.width=28;chart.height=max(8,3+0.65*(end-first+1))
                     for col,(name,_) in enumerate(rounds,2):
                         chart.append(Series(Reference(sheet,min_col=col,min_row=first,max_row=end),title=safe_cell(name)))
