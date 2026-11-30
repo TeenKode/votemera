@@ -3,7 +3,7 @@
 const Demo=(()=>{
  const STORE='votemera-pages-demo-v1';
  const VERSION='__DEMO_VERSION__';
- const defaults={brand:'Votemera · ДЕМО',subtitle:'Локальная демонстрация',theme:'dark',accent:'#43c8bd',cooldown:900,show_percent:true,show_count:true,chart:'stack',thank_you:'Спасибо за ваш голос!',display_page_size:4,display_rotate:12,vote_layout:'auto',vote_style:'contrast',motion:'full',idle_timeout:90,backup_enabled:true,backup_retention:14};
+ const defaults={brand:'Votemera · ДЕМО',subtitle:'Локальная демонстрация',theme:'dark',accent:'#43c8bd',cooldown:900,show_percent:true,show_count:true,chart:'stack',thank_you:'Спасибо за ваш голос!',display_page_size:4,display_rotate:12,display_hide_zero:true,display_hide_zero_threshold:7,vote_layout:'auto',vote_style:'contrast',motion:'full',idle_timeout:90,backup_enabled:true,backup_retention:14};
  const opts=(labels)=>labels.map((label,i)=>({label,color:['#0f9f78','#df5363','#397dd8','#bd8c22','#895bd4','#168da4'][i]}));
  const uid=()=>crypto.randomUUID().replaceAll('-','');
  function initial(){
@@ -30,7 +30,7 @@ const Demo=(()=>{
   const e=event(d),rounds=e.rounds.map(r=>{const include=priv||(!vote&&d.display!=='hidden'&&(['compare','analysis_compare','presentation'].includes(d.display)||r.id===d.round));return include?results(d,e,r):{...r}});
   const item={...detail(e),rounds};
   if(vote){delete item.analysis;delete item.presentation}else if(!priv&&!['analysis','analysis_compare','presentation'].includes(d.display))delete item.analysis;
-  const s={settings:{...d.settings,...(priv?{}:{...(e.meta?.brand?{brand:e.meta.brand}:{}),...(e.meta?.accent?{accent:e.meta.accent}:{})})},event:item,round:d.round,opened:votingOpen(d),deadline:d.deadline??null,logo:e.meta?.logo||'',epoch:d.epoch,display:d.display,version:VERSION,terminal_key_required:false};
+  const s={settings:{...defaults,...d.settings,...(priv?{}:{...(e.meta?.brand?{brand:e.meta.brand}:{}),...(e.meta?.accent?{accent:e.meta.accent}:{})})},event:item,round:d.round,opened:votingOpen(d),deadline:d.deadline??null,logo:e.meta?.logo||'',epoch:d.epoch,display:d.display,version:VERSION,terminal_key_required:false};
   if(catalogue)s.events=d.events.map(e=>({id:e.id,title:e.title,question:e.questions[0].question,created:e.created,round_count:e.rounds.length,archived:e.meta?.archived||false,template:e.meta?.template||false,total:d.ballots.filter(b=>e.rounds.some(r=>r.id===b.round)).length})).reverse();return s;
  }
  const json=(v,status=200)=>new Response(JSON.stringify(v),{status,headers:{'Content-Type':'application/json'}});

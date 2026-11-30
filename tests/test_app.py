@@ -709,3 +709,17 @@ def test_yandex_option_limit(monkeypatch):
     monkeypatch.setattr(yf,'request',lambda *args: {'pages':[{'items':[{'id':10,'label':'Вопрос','type':'enum','items':[{'label':str(i)} for i in range(yf.MAX_OPTIONS+1)]}]}]})
     q=yf.questions('123','secret','a'*24)[0]
     assert not q['supported'] and q['option_count']==yf.MAX_OPTIONS+1
+
+def test_hide_zero_display_settings(client):
+    state=client.get('/api/admin/state',headers=AUTH).json()
+    cfg=state['settings']
+    assert cfg['display_hide_zero'] is True and cfg['display_hide_zero_threshold']==7
+    # A client from the previous release can still submit settings.
+    old={k:v for k,v in cfg.items() if k not in ('display_hide_zero','display_hide_zero_threshold')}
+    assert client.put('/api/admin/settings',headers=AUTH,json=old).is_success
+    for enabled,threshold in [(False,7),(True,20)]:
+        assert client.put('/api/admin/settings',headers=AUTH,json={**cfg,'display_hide_zero':enabled,'display_hide_zero_threshold':threshold}).is_success
+        public=client.get('/api/state').json()['settings']
+        assert public['display_hide_zero'] is enabled and public['display_hide_zero_threshold']==threshold
+    for invalid in (6,201):
+        assert client.put('/api/admin/settings',headers=AUTH,json={**cfg,'display_hide_zero_threshold':invalid}).status_code==422
