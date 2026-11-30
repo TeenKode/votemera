@@ -65,7 +65,9 @@ function visibleOptionIndices(q,rounds,i,settings){
  if(settings.display_hide_zero===false||q.options.length<(settings.display_hide_zero_threshold??7))return indices;
  return indices.filter(j=>rounds.some(r=>(r.results?.[i]?.counts?.[j]??0)>0));
 }
+function projector(s){return s.settings.display_style==='projector'}
 function screenPageSize(s,ordered,roundCount){
+ if(projector(s))return 1;
  const preferred=s.settings.display_page_size||4;
  const w=fitStage?.clientWidth||innerWidth,h=fitStage?.clientHeight||innerHeight;
  const dense=ordered.some(i=>{const q=s.event.questions[i];return q.options.length>3||q.question.length>120||q.options.some(o=>o.label.length>45)});
@@ -182,14 +184,16 @@ function renderVote(){
 }
 async function send(v){if(busy)return;busy=true;pending=v;saveDraft();clearTimeout(idleTimer);main.querySelectorAll('button').forEach(b=>b.disabled=true);try{await api('/api/ballot','POST',v);clearDraft();main.replaceChildren(add(el('div','center wait'),el('div','success','✓'),el('h1','',state.settings.thank_you),el('p','muted','Терминал скоро будет готов к следующему участнику')));setTimeout(()=>{busy=false;renderVote()},state.settings.cooldown)}catch(e){busy=false;if(e.status===409||e.status===422){clearDraft()}else if(e.status===423){deviceLocked=true;heartbeat()}else if(e.status===403){key='';sessionStorage.removeItem('votemera-key')}if(pending)saveDraft();toast(e.message||'Не удалось подтвердить голос');renderVote()}}
 let displayPage=0,displayPageScope='',rotateTimer=null,crossPage=0,crossScope='',crossTimer=null;
-function externalCrossPages(s,r){
+function externalCrossPages(s,r,large=false){
  const ac=s.event.analysis,d=r.cross;
  if(!d?.total||!ac)return [{rows:[],cols:[]}];
  const a=s.event.questions[ac.first],b=s.event.questions[ac.second],filter=q=>s.settings.display_hide_zero!==false&&q.options.length>=(s.settings.display_hide_zero_threshold??7);
  const rows=a.options.map((_,i)=>i).filter(i=>!filter(a)||d.totals[i]>0);
  const cols=b.options.map((_,j)=>j).filter(j=>!filter(b)||d.matrix.some(row=>row[j]>0));
  const pages=[],width=fitStage?.clientWidth||innerWidth,small=width<650,heat=ac.chart==='heatmap';
- const rowLimit=heat?(small?3:5):2,colLimit=small?3:6;
+ const height=fitStage?.clientHeight||innerHeight;
+ const longRow=rows.some(i=>a.options[i].label.length>65),longCol=cols.some(j=>b.options[j].label.length>45),longQuestion=a.question.length>120||b.question.length>120;
+ const rowLimit=large?(heat?(height<540||longRow||longQuestion?2:3):1):(heat?(small?3:5):2),colLimit=large?(small||longCol||height<540?2:3):(small?3:6);
  for(let i=0;i<rows.length;i+=rowLimit)for(let j=0;j<cols.length;j+=colLimit)pages.push({rows:rows.slice(i,i+rowLimit),cols:cols.slice(j,j+colLimit)});
  return pages.length?pages:[{rows:[],cols:[]}];
 }
@@ -197,7 +201,7 @@ function externalCrossPanel(s,r,page){
  const ac=s.event.analysis,a=s.event.questions[ac.first],b=s.event.questions[ac.second],d=r.cross;
  const panel=el('section','question-group cross-panel external-cross-panel');
  panel.append(add(el('div','cross-top'),el('h2','',r.name),el('span','muted',d?'Связанных анкет: '+d.total:'Ожидание синхронизации')));
- if(!d){panel.append(el('p','notice','Связь ответов ещё не рассчитана. Дождитесь синхронизации Яндекс Форм.'));return panel}
+ if(!d){panel.append(el('p','notice',s.external?'Связь ответов ещё не рассчитана. Дождитесь синхронизации Яндекс Форм.':'Нет заполненных анкет с обоими ответами.'));return panel}
  if(!d.total){panel.append(el('p','muted','Нет анкет с ответами на оба вопроса.'));return panel}
  const {rows,cols}=page;
  if(ac.chart==='heatmap'){
@@ -215,8 +219,8 @@ function externalCrossPanel(s,r,page){
  panel.append(el('p','muted cross-note','Доли среди ответивших на оба вопроса внутри группы.'+(a.multi?' Один участник может входить в несколько групп.':'')+(b.multi?' Сумма долей может превышать 100%.':'')+(d.unpaired?' Без пары ответов: '+d.unpaired+'.':'')+' Связь не доказывает причинность.'));
  return panel
 }
-function externalCrossView(s,r,index,onPage){
- const pages=externalCrossPages(s,r),n=Math.min(index,pages.length-1),view=el('div','external-cross-view');
+function externalCrossView(s,r,index,onPage,large=false){
+ const pages=externalCrossPages(s,r,large),n=Math.min(index,pages.length-1),view=el('div','external-cross-view');
  if(pages.length>1){const prev=btn('‹',()=>onPage((n+pages.length-1)%pages.length)),next=btn('›',()=>onPage((n+1)%pages.length));prev.setAttribute('aria-label','Предыдущая страница связей');next.setAttribute('aria-label','Следующая страница связей');view.append(add(el('div','display-nav'),prev,el('span','muted','Страница '+(n+1)+' / '+pages.length),next))}
  view.append(externalCrossPanel(s,r,pages[n]));return view
 }
@@ -224,7 +228,7 @@ function renderExternalCross(s){
  clearInterval(rotateTimer);const ac=s.event.analysis,r=s.event.rounds.find(r=>r.id===s.round);
  main.className='display-main cross-main';
  if(!ac||!r){clearInterval(crossTimer);crossTimer=null;main.replaceChildren(el('h1','','Связь ответов'),el('p','muted','Для анализа необходимо два вопроса.'));return}
- const pages=externalCrossPages(s,r),scope=JSON.stringify(['external',s.event.id,ac,s.event.questions,pages,s.settings.display_rotate]);
+ const pages=externalCrossPages(s,r,projector(s)),scope=JSON.stringify(['external',s.event.id,ac,s.event.questions,pages,s.settings.display_rotate,projector(s)]);
  if(scope!==crossScope){crossScope=scope;crossPage=0;clearInterval(crossTimer);crossTimer=null}
  crossPage=Math.min(crossPage,pages.length-1);
  const sig=JSON.stringify([scope,crossPage,r.cross,s.external?.stale]);if(main.dataset.sig===sig)return;main.dataset.sig=sig;
@@ -232,7 +236,7 @@ function renderExternalCross(s){
  main.replaceChildren(add(el('div','display-heading'),add(el('div'),el('div','eyebrow','Яндекс Формы · '+s.event.title),el('h1','','Связь ответов'))),add(el('div','cross-pair'),add(el('div'),el('small','muted','ГРУППИРОВКА'),el('h2','',a.question)),el('span','cross-arrow','→'),add(el('div'),el('small','muted','РАСПРЕДЕЛЕНИЕ'),el('h2','',b.question))));
  if(s.external.stale)main.append(el('p','notice','Показаны последние сохранённые результаты'));
  const go=n=>{crossPage=n;renderDisplay()};
- main.append(externalCrossView(s,r,crossPage,go));
+ main.append(externalCrossView(s,r,crossPage,go,projector(s)));
  if(!crossTimer&&pages.length>1&&s.settings.display_rotate>0)crossTimer=setInterval(()=>go((crossPage+1)%pages.length),s.settings.display_rotate*1000);
 }
 function crossPanel(s,r){
@@ -256,17 +260,19 @@ function renderCross(s){
  const allRounds=s.display==='analysis_compare'?s.event.rounds:s.event.rounds.filter(r=>r.id===s.round);
  const crossWidth=fitStage?.clientWidth||innerWidth,crossHeight=fitStage?.clientHeight||innerHeight;
  const compactPair=ac&&s.event.questions[ac.first].options.length<=3&&s.event.questions[ac.second].options.length<=3&&[s.event.questions[ac.first],s.event.questions[ac.second]].every(q=>q.options.every(o=>o.label.length<=45));
- const crossSize=compactPair&&crossWidth>=1100&&crossHeight>=600?2:1;const pages=Math.max(1,Math.ceil(allRounds.length/crossSize));
- const scope=JSON.stringify([s.event.id,s.display,s.round,ac,allRounds.map(r=>r.id),crossSize,s.settings.display_rotate]);
+ const large=projector(s),crossSize=!large&&compactPair&&crossWidth>=1100&&crossHeight>=600?2:1;
+ const plan=large&&ac?allRounds.flatMap(r=>externalCrossPages(s,r,true).map(page=>({r,page}))):[];
+ const pages=Math.max(1,large?plan.length:Math.ceil(allRounds.length/crossSize));
+ const scope=JSON.stringify([s.event.id,s.display,s.round,ac,allRounds.map(r=>r.id),crossSize,s.settings.display_rotate,large,plan.map(p=>[p.r.id,p.page])]);
  if(scope!==crossScope){crossScope=scope;crossPage=0;clearInterval(crossTimer);crossTimer=null}
  crossPage=Math.min(crossPage,pages-1);
- const rounds=allRounds.slice(crossPage*crossSize,(crossPage+1)*crossSize);
+ const rounds=large?(plan[crossPage]?[plan[crossPage].r]:[]):allRounds.slice(crossPage*crossSize,(crossPage+1)*crossSize);
  const sig=JSON.stringify(['cross',scope,crossPage,s.event.questions,rounds.map(r=>[r.id,r.name])]);const view=el('div');
  view.append(add(el('div','display-heading'),add(el('div'),el('div','eyebrow','Перекрёстный анализ · '+s.event.title),el('h1','','Связь ответов'))));
  if(!ac){main.dataset.sig=sig;main.className='display-main cross-main';main.replaceChildren(...view.children,el('p','muted','Для анализа необходимо не менее двух вопросов.'));return}
  const a=s.event.questions[ac.first],b=s.event.questions[ac.second];view.append(add(el('div','cross-pair'),add(el('div'),el('small','muted','ГРУППИРОВКА'),el('h2','',a.question)),el('span','cross-arrow','→'),add(el('div'),el('small','muted','РАСПРЕДЕЛЕНИЕ'),el('h2','',b.question))));
  if(pages>1){const nav=el('div','display-nav screen-pager');nav.append(btn('‹',()=>{crossPage=(crossPage+pages-1)%pages;renderDisplay()}),el('span','muted',`Страница ${crossPage+1} / ${pages}`),btn('›',()=>{crossPage=(crossPage+1)%pages;renderDisplay()}));view.append(nav);if(!crossTimer&&s.settings.display_rotate>0)crossTimer=setInterval(()=>{crossPage=(crossPage+1)%pages;renderDisplay()},s.settings.display_rotate*1000)}
- const wrap=el('div','cross-rounds');rounds.forEach(r=>wrap.append(crossPanel(s,r)));view.append(wrap);
+ const wrap=el('div','cross-rounds');rounds.forEach(r=>wrap.append(large?externalCrossPanel(s,r,plan[crossPage].page):crossPanel(s,r)));view.append(wrap);
  if(main.dataset.sig===sig&&main.children.length===view.children.length){[...view.children].forEach((n,i)=>patchView(main.children[i],n))}else{main.dataset.sig=sig;main.className='display-main cross-main';main.replaceChildren(...view.children)}
 }
 function analyticsOverview(parent,s){
@@ -312,6 +318,7 @@ let scenarioIndex=0,scenarioTimer=null,scenarioSignature='';
 function scenarioState(s){const p=s?.event?.presentation;const active=s?.display==='presentation';const sig=JSON.stringify([active,s?.event?.id,p]);if(sig!==scenarioSignature){scenarioSignature=sig;scenarioIndex=0;clearInterval(scenarioTimer);if(active&&p?.slides.length>1)scenarioTimer=setInterval(()=>{scenarioIndex=(scenarioIndex+1)%p.slides.length;renderDisplay()},p.seconds*1000)}if(!active)return s;const slide=p?.slides[scenarioIndex]||{mode:'live',question:-1};return {...s,display:slide.mode,scenarioQuestion:slide.question,scenario:true}}
 function renderDisplay(){
  let s=scenarioState(state);
+ document.body.dataset.displayStyle=s?.settings&&projector(s)?'projector':'standard';
  if(!s?.event){main.replaceChildren(el('h1','center','Ожидание мероприятия'));return}
  if(['analysis','analysis_compare'].includes(s.display)){if(s.external)renderExternalCross(s);else renderCross(s);return}
  clearInterval(crossTimer);crossTimer=null;crossScope='';
@@ -320,7 +327,7 @@ function renderDisplay(){
  const ordered=s.event.presentation?.order?.length?s.event.presentation.order:qs.map((_,i)=>i);
  const roundSize=s.display==='compare'?2:1,roundPages=Math.max(1,Math.ceil(allRounds.length/roundSize));
  const pageSize=screenPageSize(s,ordered,Math.min(roundSize,allRounds.length));
- const pageScope=JSON.stringify([s.event.id,s.display,qs,ordered,s.scenarioQuestion]);
+ const pageScope=JSON.stringify([s.event.id,s.display,qs,ordered,s.scenarioQuestion,projector(s)]);
  if(displayPageScope!==pageScope){displayPageScope=pageScope;displayPage=0;displayFocus=-1}
  if(displayFocus>=qs.length||(!ordered.includes(displayFocus)&&displayFocus!==-1))displayFocus=-1;
  if(s.scenarioQuestion>=0&&ordered.includes(s.scenarioQuestion))displayFocus=s.scenarioQuestion;
@@ -329,10 +336,10 @@ function renderDisplay(){
  const flush=()=>{while(normal.length)questionPlan.push({indices:normal.splice(0,pageSize),offset:0,limit:null})};
  for(const i of selected){
   const q=qs[i];
-  if(q.options.length<=6){normal.push(i);continue}
+  if(q.options.length<=6&&(!projector(s)||q.options.length<=2)){normal.push(i);continue}
   flush();
   const h=fitStage?.clientHeight||innerHeight,w=fitStage?.clientWidth||innerWidth;
-  const long=visible[i].some(j=>q.options[j].label.length>80),limit=long?(h<550||w<600?2:3):h<550||w<600?4:6;
+  const long=visible[i].some(j=>q.options[j].label.length>80),limit=projector(s)?(long||h<550||w<600||s.display==='compare'?2:3):long?(h<550||w<600?2:3):h<550||w<600?4:6;
   for(let offset=0;offset<Math.max(1,visible[i].length);offset+=limit)questionPlan.push({indices:[i],offset,limit});
  }
  flush();if(!questionPlan.length)questionPlan.push({indices:[],offset:0,limit:null});
@@ -571,20 +578,21 @@ function displayAppearance(parent,s){
  const panel=el('section','panel display-config');parent.append(panel);panel.append(el('h2','','Оформление диаграмм'),el('p','muted','Общие параметры экрана результатов для всех мероприятий.'));
  const controls=el('div','display-config-fields'),preview=el('div','display-preview');panel.append(add(el('div','display-config-grid'),controls,preview));
  const c=s.settings;const chart=select(controls,'Вид диаграммы',[['bars','Отдельные полосы'],['stack','Общая шкала'],['donut','Кольцевая диаграмма']],c.chart),count=check(controls,'Показывать число голосов',c.show_count),percent=check(controls,'Показывать долю в процентах',c.show_percent),pageSize=select(controls,'Вопросов одновременно',[[1,'1 — крупно'],[2,'2 — рядом'],[4,'До 4 — обзор']],c.display_page_size),rotate=field(controls,'Автопереключение, секунд (0 — вручную)',c.display_rotate,'number'),theme=select(controls,'Цветовая тема',[['dark','Тёмная'],['light','Светлая']],c.theme),motion=select(controls,'Анимация результатов',[['full','Плавная'],['subtle','Минимальная'],['off','Выключена']],c.motion||'full');rotate.min=0;rotate.max=120;
+ const displayStyle=select(controls,'Режим отображения',[['standard','Стандартный'],['projector','Проектор — крупно и контрастно']],c.display_style||'standard');controls.append(el('p','muted','Проектор: один вопрос на страницу, меньше строк в таблицах, крупные цифры. Настройки терминалов не меняются.'));
  const hideZero=check(controls,'Скрывать варианты без голосов в длинных списках',c.display_hide_zero??true),threshold=field(controls,'Длинный список — от вариантов',c.display_hide_zero_threshold??7,'number');threshold.min=7;threshold.max=200;threshold.step=1;threshold.disabled=!hideZero.checked;controls.append(el('p','muted','Например, от 7 вариантов: короткие вопросы показываются полностью. Экспорт всегда содержит все ответы.'));
  let fresh=s,signature='';
  function draw(){
   const r=fresh.event.rounds.find(r=>r.id===fresh.round),q=fresh.event.questions[fresh.event.presentation?.order?.[0]??0];if(!q)return;const i=fresh.event.questions.indexOf(q),res=r?.results?.[i];if(!res)return;
   threshold.disabled=!hideZero.checked;const min=Number(threshold.value),shown=visibleOptionIndices(q,[r],i,{display_hide_zero:hideZero.checked,display_hide_zero_threshold:Number.isInteger(min)&&min>=7&&min<=200?min:7});
-  const kind=q.multi||q.options.length>6?'bars':chart.value,sig=JSON.stringify([q,res,kind,count.checked,percent.checked,theme.value,pageSize.value,rotate.value,shown,hideZero.checked,min]);if(sig===signature)return;signature=sig;preview.dataset.theme=theme.value;
-  preview.replaceChildren(el('small','muted','ПРЕДПРОСМОТР · реальный вопрос'),el('h3','',q.question),el('small','muted','Ответили: '+res.total),el('p','muted',pageSize.value+' вопрос(а) на страницу · '+(+rotate.value?'смена через '+rotate.value+' с':'ручное переключение')));
-  if(q.multi)preview.append(el('small','muted','Для множественного выбора используются отдельные полосы.'));if(q.options.length>6)preview.append(el('p','muted','Длинный список: показано '+Math.min(6,shown.length)+' из '+shown.length+' видимых вариантов'+(shown.length<q.options.length?' · скрыто без голосов: '+(q.options.length-shown.length):'')+'.'));if(!shown.length)preview.append(el('p','notice','Пока нет выбранных вариантов.'));
+  const large=displayStyle.value==='projector',previewLimit=large?3:6;const kind=q.multi||q.options.length>previewLimit?'bars':chart.value,sig=JSON.stringify([q,res,kind,count.checked,percent.checked,theme.value,pageSize.value,rotate.value,shown,hideZero.checked,min,large]);if(sig===signature)return;signature=sig;preview.dataset.theme=large?'light':theme.value;pageSize.disabled=large;preview.dataset.displayStyle=displayStyle.value;
+  preview.replaceChildren(el('small','muted','ПРЕДПРОСМОТР · реальный вопрос'),el('h3','',q.question),el('small','muted','Ответили: '+res.total),el('p','muted',(large?1:pageSize.value)+' вопрос(а) на страницу · '+(+rotate.value?'смена через '+rotate.value+' с':'ручное переключение')));
+  if(q.multi)preview.append(el('small','muted','Для множественного выбора используются отдельные полосы.'));if(q.options.length>previewLimit)preview.append(el('p','muted','Длинный список: показано '+Math.min(previewLimit,shown.length)+' из '+shown.length+' видимых вариантов'+(shown.length<q.options.length?' · скрыто без голосов: '+(q.options.length-shown.length):'')+'.'));if(!shown.length)preview.append(el('p','notice','Пока нет выбранных вариантов.'));
   const segments=el('div',kind==='donut'?'preview-donut':'stack');let start=0;const stops=[];
-  shown.slice(0,q.options.length>6?6:shown.length).forEach(j=>{const o=q.options[j],n=res.counts[j]||0,p=pct(n,res.total);stops.push(o.color+' '+start+'% '+(start+p)+'%');start+=p;const row=add(el('div','overview-metric'),add(el('span','metric-label'),el('i','preview-dot'),el('span','',o.label)),el('strong','',[count.checked?String(n):'',percent.checked?fmt(p)+'%':''].filter(Boolean).join(' · ')));row.querySelector('.preview-dot').style.background=o.color;preview.append(row);const bar=el('div',kind==='bars'?'bar':'segment'),seg=el('div','segment');if(kind==='bars'){seg.style.background=o.color;seg.style.width=p+'%';bar.append(seg);preview.append(bar)}else if(kind==='stack'){bar.style.background=o.color;bar.style.width=p+'%';segments.append(bar)}});
+  shown.slice(0,previewLimit).forEach(j=>{const o=q.options[j],n=res.counts[j]||0,p=pct(n,res.total);stops.push(o.color+' '+start+'% '+(start+p)+'%');start+=p;const row=add(el('div','overview-metric'),add(el('span','metric-label'),el('i','preview-dot'),el('span','',o.label)),el('strong','',[count.checked?String(n):'',percent.checked?fmt(p)+'%':''].filter(Boolean).join(' · ')));row.querySelector('.preview-dot').style.background=o.color;preview.append(row);const bar=el('div',kind==='bars'?'bar':'segment'),seg=el('div','segment');if(kind==='bars'){seg.style.background=o.color;seg.style.width=p+'%';bar.append(seg);preview.append(bar)}else if(kind==='stack'){bar.style.background=o.color;bar.style.width=p+'%';segments.append(bar)}});
   if(kind==='donut'){segments.style.background=res.total?'conic-gradient('+stops.join(',')+')':'var(--line)';preview.append(segments)}else if(kind==='stack')preview.append(segments);
  }
  controls.addEventListener('input',draw);controls.addEventListener('change',draw);draw();
- panel.append(add(el('div','actions'),btn('Сохранить оформление',async()=>{if(!Number.isInteger(+rotate.value)||+rotate.value<0||+rotate.value>120)return toast('Интервал от 0 до 120 секунд');if(!Number.isInteger(+threshold.value)||+threshold.value<7||+threshold.value>200)return toast('Порог длинного списка — от 7 до 200 вариантов');try{const latest=await(await api('/api/admin/state','GET',undefined,true)).json();await action('/api/admin/settings','PUT',{...latest.settings,chart:chart.value,show_count:count.checked,show_percent:percent.checked,display_page_size:+pageSize.value,display_rotate:+rotate.value,display_hide_zero:hideZero.checked,display_hide_zero_threshold:+threshold.value,theme:theme.value,motion:motion.value})}catch(e){toast(e.message)}},'')));
+ panel.append(add(el('div','actions'),btn('Сохранить оформление',async()=>{if(!Number.isInteger(+rotate.value)||+rotate.value<0||+rotate.value>120)return toast('Интервал от 0 до 120 секунд');if(!Number.isInteger(+threshold.value)||+threshold.value<7||+threshold.value>200)return toast('Порог длинного списка — от 7 до 200 вариантов');try{const latest=await(await api('/api/admin/state','GET',undefined,true)).json();await action('/api/admin/settings','PUT',{...latest.settings,chart:chart.value,show_count:count.checked,show_percent:percent.checked,display_page_size:+pageSize.value,display_style:displayStyle.value,display_rotate:+rotate.value,display_hide_zero:hideZero.checked,display_hide_zero_threshold:+threshold.value,theme:theme.value,motion:motion.value})}catch(e){toast(e.message)}},'')));
  return f=>{if(f.event?.id===s.event.id){fresh=f;draw()}};
 }
 

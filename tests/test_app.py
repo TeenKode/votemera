@@ -910,3 +910,14 @@ def test_yandex_cross_multi_pairs_and_visibility(client,monkeypatch):
     backup=client.get('/api/admin/backup',headers=AUTH)
     assert client.post('/api/admin/restore',headers=AUTH,content=backup.content).is_success
     assert client.get('/api/admin/state',headers=AUTH).json()['event']['rounds'][0]['cross']['total']==2
+
+def test_projector_display_style(client):
+    cfg=client.get('/api/admin/state',headers=AUTH).json()['settings']
+    assert cfg['display_style']=='standard'
+    for style in ('projector','standard'):
+        assert client.put('/api/admin/settings',headers=AUTH,json={**cfg,'display_style':style}).is_success
+        assert client.get('/api/state').json()['settings']['display_style']==style
+    assert client.put('/api/admin/settings',headers=AUTH,json={**cfg,'display_style':'invalid'}).status_code==422
+    old={k:v for k,v in cfg.items() if k!='display_style'}
+    assert client.put('/api/admin/settings',headers=AUTH,json=old).is_success
+    assert client.get('/api/state').json()['settings']['display_style']=='standard'

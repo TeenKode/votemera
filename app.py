@@ -57,7 +57,7 @@ DISPLAYS=OrderedDict()
 WRITE_LOCK = threading.RLock()
 MAX_BACKUP_BYTES = 64 * 1024 * 1024
 COLORS = ['#0f9f78','#df5363','#397dd8','#bd8c22','#895bd4','#168da4']
-DEFAULTS = dict(brand='Votemera', subtitle='Интерактивное голосование', theme='dark', accent='#43c8bd', cooldown=1800, show_percent=True, show_count=True, chart='stack', thank_you='Спасибо за ваш голос!', display_page_size=4, display_rotate=12, display_hide_zero=True, display_hide_zero_threshold=7, vote_layout='auto', vote_style='contrast', motion='full', idle_timeout=90, backup_enabled=True, backup_retention=14)
+DEFAULTS = dict(brand='Votemera', subtitle='Интерактивное голосование', theme='dark', accent='#43c8bd', cooldown=1800, show_percent=True, show_count=True, chart='stack', thank_you='Спасибо за ваш голос!', display_page_size=4, display_style='standard', display_rotate=12, display_hide_zero=True, display_hide_zero_threshold=7, vote_layout='auto', vote_style='contrast', motion='full', idle_timeout=90, backup_enabled=True, backup_retention=14)
 
 @contextmanager
 def db(write=False, transaction=True):
@@ -238,6 +238,7 @@ class Settings(BaseModel):
     chart: Literal['stack','bars','donut']
     thank_you: str = Field(min_length=1,max_length=120)
     display_page_size: Literal[1,2,4] = 4
+    display_style: Literal['standard','projector'] = 'standard'
     display_rotate: int = Field(default=12,ge=0,le=120)
     display_hide_zero: bool = True
     display_hide_zero_threshold: int = Field(default=7,ge=7,le=200)
