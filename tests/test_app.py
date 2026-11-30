@@ -808,3 +808,64 @@ def test_yandex_refresh_order_preserves_counts_colors_and_exports(client,monkeyp
     order[0]='Новый вариант'
     assert client.post(path,headers=AUTH).status_code==409
     assert snapshot()['questions']==after['questions']
+
+
+def test_yandex_refresh_structure_atomic_and_preserves_event(client,monkeypatch):
+    sid='f'*24
+    stage={'value':'old'}
+    def request(org,token,path,params=None):
+        if path=='/v1/surveys':return {'result':[]}
+        if path.endswith('/questions'):
+            old=stage['value']=='old'
+            return {'pages':[{'items':[
+                {'id':10,'type':'enum','label':'Старый вопрос' if old else 'Новый текст','items':[{'label':v} for v in (['А','Б'] if old else ['Б','А','В'])]},
+                {'id':11,'type':'boolean','label':'Второй'},
+                *([] if old else [{'id':12,'type':'boolean','label':'Добавленный'}])
+            ]}]}
+        if '/answers' in path:
+            wanted=[int(x) for x in params['questions'].split(',')]
+            values={10:'Неизвестно' if stage['value']=='broken' else 'Б',11:True,12:False}
+            return {'columns':[{'id':qid} for qid in wanted],'answers':[{'id':1,'data':[{'value':values[qid]} for qid in wanted]}]}
+        return {}
+    monkeypatch.setattr(a.yf,'request',request)
+    assert client.put('/api/admin/yandex',headers=AUTH,json={'org':'123456','token':'mock-token-123'}).is_success
+    event=client.post('/api/admin/yandex/events',headers=AUTH,json={'form_id':sid,'title':'Не менять','questions':[10,11],'interval':30,'date_from':'2026-01-01T00:00:00+00:00'}).json()
+    eid=event['id'];rid=event['round'];path=f'/api/admin/yandex/events/{eid}/structure'
+    assert a.yf_sync(eid)
+    assert client.post('/api/admin/control',headers=AUTH,json={'event':eid,'round':rid,'opened':False,'display':'live'}).is_success
+    assert client.put(f'/api/admin/presentation/{eid}',headers=AUTH,json={'order':[1],'slides':[],'seconds':25}).is_success
+    def snapshot():return client.get('/api/admin/state',headers=AUTH).json()
+    before=snapshot()
+    assert client.get(path).status_code==401
+    stage['value']='new'
+    preview=client.get(path,headers=AUTH).json()
+    assert preview['selected']==[10,11] and [q['id'] for q in preview['questions']]==[10,11,12]
+    body={'questions':[12,11,10],'revision':preview['revision'],'schema':preview['schema']}
+    stage['value']='broken'
+    response=client.post(path,headers=AUTH,json=body)
+    assert response.status_code==502 and 'не изменено' in response.json()['detail']
+    assert snapshot()['event']==before['event']
+    stage['value']='new'
+    assert client.post(path,headers=AUTH,json={**body,'schema':'0'*64}).status_code==409
+    assert client.post(path,headers=AUTH,json={**body,'questions':[10,10]}).status_code==422
+    response=client.post(path,headers=AUTH,json=body)
+    assert response.is_success,response.text
+    after=snapshot()
+    assert after['event']['id']==eid and after['round']==rid and after['display']=='live'
+    assert after['event']['title']=='Не менять'
+    assert [q['question'] for q in after['event']['questions']]==['Новый текст','Второй','Добавленный']
+    assert after['event']['rounds'][0]['results']==[{'counts':[1,0,0],'total':1},{'counts':[1,0],'total':1},{'counts':[0,1],'total':1}]
+    assert after['event']['presentation']['order']==[1,2] and after['event']['presentation']['seconds']==25
+    old_colors={o['label']:o['color'] for o in before['event']['questions'][0]['options']}
+    assert all(o['color']==old_colors[o['label']] for o in after['event']['questions'][0]['options'][:2])
+    source=client.get('/api/admin/yandex',headers=AUTH).json()['sources'][0]
+    assert source['interval']==30 and source['date_from']=='2026-01-01T00:00:00+00:00' and source['enabled']
+    assert client.post(path,headers=AUTH,json=body).status_code==409
+    preview=client.get(path,headers=AUTH).json()
+    assert client.post(path,headers=AUTH,json={'questions':[12],'revision':preview['revision'],'schema':preview['schema']}).is_success
+    after=snapshot()
+    assert after['event']['presentation']['order']==[0]
+    assert after['event']['rounds'][0]['results']==[{'counts':[0,1],'total':1}]
+    assert a.yf_sync(eid)
+    backup=client.get('/api/admin/backup',headers=AUTH)
+    assert client.post('/api/admin/restore',headers=AUTH,content=backup.content).is_success

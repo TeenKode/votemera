@@ -20,7 +20,10 @@ def request(org,token,path,params=None):
         mode=Path(os.environ['YF_TEST_MODE']).read_text().strip()
         rows=[] if mode=='empty' else [{'id':1,'data':[{'value':['Да','Нет']}]},{'id':2,'data':[{'value':['Да','Вариант 14']}]}]
         if mode=='new':rows.append({'id':3,'data':[{'value':['Вариант 9']}]})
-        return {'columns':[{'id':10}],'answers':rows}
+        wanted=[int(x) for x in params.get('questions','10').split(',')] if params and params.get('questions') else [10]
+        if wanted!=[10]:
+            rows=[{'id':r['id'],'data':[r['data'][0] if q==10 else {'value':'А' if q==12 else 'Единственный'} for q in wanted]} for r in rows]
+        return {'columns':[{'id':q} for q in wanted],'answers':rows}
     raise AssertionError(path)
 yf.request=request
 uvicorn.run(app.app,host='127.0.0.1',port=8767)
@@ -129,6 +132,18 @@ with tempfile.TemporaryDirectory() as d:
             expect(vote.get_by_role('link',name='Открыть Яндекс Форму')).to_have_attribute('href','https://forms.yandex.ru/cloud/u/'+SID+'/')
             a.locator('[data-section=overview] [data-display-mode=hidden]').click()
             expect(display.get_by_role('heading',name='Результаты пока скрыты')).to_be_visible()
+            a.get_by_role('button',name='Мероприятия',exact=True).click()
+            a.locator('.management-row').filter(has_text='Тестовая форма').get_by_role('button',name='Обновить из формы',exact=True).click()
+            dialog=a.get_by_role('dialog')
+            expect(dialog.get_by_role('heading',name='Обновить мероприятие из формы')).to_be_visible()
+            expect(dialog.get_by_role('checkbox',name='Используете ИИ?')).to_be_checked()
+            expect(dialog.get_by_role('checkbox',name='Один вариант',exact=True)).not_to_be_checked()
+            dialog.get_by_role('checkbox',name='Один вариант',exact=True).check()
+            dialog.get_by_role('button',name='Обновить мероприятие',exact=True).click()
+            expect(dialog).to_have_count(0,timeout=15000)
+            a.get_by_role('button',name='Обзор',exact=True).click()
+            expect(a.locator('.overview-question h3')).to_have_text(['Используете ИИ?','Один вариант'])
+            expect(a.locator('.overview-kpi').filter(has_text='Получено анкет').locator('strong')).to_have_text('3')
             assert not errors,errors
             b.close()
         print('Yandex Forms browser + mocked upstream integration: OK')

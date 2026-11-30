@@ -964,6 +964,11 @@ class YandexCreate(BaseModel):
     date_to: str=Field(default='',max_length=40)
     interval: int=Field(default=5,ge=5,le=3600)
 
+class YandexRefresh(BaseModel):
+    questions: list[int]=Field(min_length=1,max_length=12)
+    revision: str=Field(pattern=r'^[a-f0-9]{32}$')
+    schema: str=Field(pattern=r'^[a-f0-9]{64}$')
+
 class YandexSettings(BaseModel):
     interval: int=Field(ge=5,le=3600)
     enabled: bool
@@ -1110,6 +1115,94 @@ def yf_settings(eid:int,v:YandexSettings):
             c.execute('UPDATE yandex_source SET aggregate=?,last_sync=NULL,error=? WHERE event_id=?',(json.dumps(empty),'Период изменён; требуется синхронизация',eid))
         c.execute('UPDATE yandex_source SET interval=?,enabled=?,revision=?,date_from=?,date_to=? WHERE event_id=?',(v.interval,int(v.enabled),uuid4().hex,start,end,eid))
     return {'ok':True}
+
+def yf_refresh_source(eid):
+    creds=yf_require()
+    with db() as c:
+        row=external_source(c,eid)
+        if not row:fail(404,'Подключение не найдено')
+        if creds['org']!=row['org']:fail(409,'Нет подключения к организации формы')
+    return creds,row
+
+def yf_schema_digest(items):
+    return hashlib.sha256(json.dumps(items,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+@app.get('/api/admin/yandex/events/{eid}/structure',dependencies=[Depends(admin)])
+def yf_structure(eid:int):
+    creds,row=yf_refresh_source(eid)
+    items=yf_call(yf.questions,creds['org'],creds['token'],row['form_id'])
+    old=json.loads(row['spec'])
+    return {'revision':row['revision'],'schema':yf_schema_digest(items),'questions':items,
+            'selected':[q['id'] for q in old],
+            'previous':[{'id':q['id'],'label':q['label'],'options':[o['label'] for o in q['options']],'multi':q['multi'],'kind':q['kind']} for q in old]}
+
+@app.post('/api/admin/yandex/events/{eid}/structure',dependencies=[Depends(admin)])
+def yf_update_structure(eid:int,v:YandexRefresh):
+    # No SQLite transaction or global write lock during network I/O.
+    # Serializing with the existing sync worker avoids replacing a newer aggregate.
+    with YF_LOCK:
+        creds,row=yf_refresh_source(eid)
+        if row['revision']!=v.revision:fail(409,'Подключение изменилось. Откройте обновление заново.')
+        items=yf_call(yf.questions,creds['org'],creds['token'],row['form_id'])
+        if yf_schema_digest(items)!=v.schema:fail(409,'Форма снова изменилась. Загрузите вопросы заново.')
+        available={q['id']:q for q in items}
+        ids=set(v.questions)
+        if len(ids)!=len(v.questions) or any(q not in available or not available[q]['supported'] for q in ids):
+            fail(422,'Выберите от 1 до 12 поддерживаемых вопросов')
+        old=json.loads(row['spec']);old_by_id={q['id']:q for q in old}
+        spec=[q for q in items if q['id'] in ids]
+        if len(spec)!=len(ids):fail(422,'Некорректный список вопросов')
+        for q in spec:
+            previous=old_by_id.get(q['id'])
+            colors={o['label']:o['color'] for o in previous['options']} if previous else {}
+            used={colors[o['label']] for o in q['options'] if o['label'] in colors}
+            next_color=0
+            for opt in q['options']:
+                if opt['label'] in colors:opt['color']=colors[opt['label']]
+                else:
+                    # Keep the old colors, avoiding reuse by new choices where possible.
+                    while next_color<400 and yf.option_color(next_color) in used:next_color+=1
+                    opt['color']=yf.option_color(next_color)
+                    used.add(opt['color']);next_color+=1
+        qs=[{'question':q['label'],'options':q['options'],'description':'Множественный выбор: доля ответивших' if q['multi'] else '', 'confirm':False,'multi':q['multi']} for q in spec]
+        # Fetch complete statistics before writing. Never guess how old answer labels map.
+        try:
+            aggregate=yf.aggregate(creds['org'],creds['token'],row['form_id'],spec,row['date_from'],row['date_to'])
+        except yf.FormsError as exc:
+            fail(502,'Мероприятие не изменено: '+str(exc))
+        except (ValueError,TypeError,KeyError,IndexError):
+            fail(502,'Мероприятие не изменено: неожиданный формат ответов Яндекс Форм')
+        with db(True) as c:
+            latest=external_source(c,eid)
+            if not latest or latest['revision']!=v.revision or (yf_credentials() or {}).get('revision')!=creds['revision']:
+                fail(409,'Подключение изменилось. Откройте обновление заново.')
+            if update_busy():fail(409,'Дождитесь завершения обслуживания')
+            event=c.execute('SELECT * FROM events WHERE id=?',(eid,)).fetchone()
+            cfg=presentation_config(c,eid,questions(event))
+            # Preserve custom visibility and presentation order by stable question ID.
+            old_order=cfg.get('order') or list(range(len(old)))
+            old_ids=[q['id'] for q in old];new_ids=[q['id'] for q in spec]
+            new_indices={qid:i for i,qid in enumerate(new_ids)}
+            if old_order==list(range(len(old))):
+                order=list(range(len(spec)))
+            else:
+                order=[new_indices[old_ids[i]] for i in old_order if 0<=i<len(old_ids) and old_ids[i] in new_indices]
+                order.extend(i for i,qid in enumerate(new_ids) if qid not in old_by_id)
+                if not order:order=list(range(len(spec)))
+            cfg.update(order=order,slides=[])
+            c.execute('UPDATE events SET question=?,options=?,questions=? WHERE id=?',
+                      (qs[0]['question'],json.dumps(qs[0]['options'],ensure_ascii=False),json.dumps(qs,ensure_ascii=False),eid))
+            revision=uuid4().hex
+            c.execute('UPDATE yandex_source SET spec=?,aggregate=?,revision=?,last_sync=?,error="" WHERE event_id=?',
+                      (json.dumps(spec,ensure_ascii=False),json.dumps(aggregate),revision,time.time(),eid))
+            c.execute('INSERT INTO presentation_config VALUES(?,?) ON CONFLICT(event_id) DO UPDATE SET data=excluded.data',
+                      (eid,json.dumps(cfg)))
+            # Do not leave a stale failed synchronization label; queued manual requests remain queued.
+            c.execute("UPDATE yandex_sync_jobs SET state='success',finished=? WHERE event_id=? AND state='failed'",(time.time(),eid))
+            audit(c,'Обновление структуры Яндекс Форм',eid)
+        with YF_QUEUE_LOCK:
+            YF_DUE[(str(DB),eid)]=(revision,time.monotonic()+row['interval'])
+    return {'ok':True,'questions':len(spec),'total':aggregate['total']}
 
 @app.post('/api/admin/yandex/events/{eid}/order',dependencies=[Depends(admin)])
 def yf_refresh_order(eid:int):
