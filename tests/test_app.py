@@ -770,3 +770,41 @@ def test_yandex_unsupported_reasons():
         ({**base,'items':[{'label':' '}]},'Есть пустые названия вариантов'),
     ]:
         assert yf.question_options(q)[1]==reason
+
+
+def test_yandex_refresh_order_preserves_counts_colors_and_exports(client,monkeypatch):
+    import csv,io
+    sid='e'*24
+    labels=['В','А','Б','Г','Д','Е','Ж']
+    order=list(labels)
+    def request(org,token,path,params=None):
+        if path=='/v1/surveys':return {'result':[]}
+        if path.endswith('/questions'):return {'pages':[{'items':[{'id':10,'label':'Вопрос','type':'enum','widget':'radio','modify_choices':'natural','items':[{'id':labels.index(v)+1 if v in labels else 99,'label':v} for v in order]}]}]}
+        if '/answers' in path:return {'columns':[{'id':10}],'answers':[{'id':i,'data':[{'value':v}]} for i,v in enumerate(['В','В','Ж','А'],1)]}
+        return {}
+    monkeypatch.setattr(a.yf,'request',request)
+    assert client.put('/api/admin/yandex',headers=AUTH,json={'org':'123456','token':'mock-token-123'}).is_success
+    e=client.post('/api/admin/yandex/events',headers=AUTH,json={'form_id':sid,'title':'Порядок формы','questions':[10]}).json()
+    eid=e['id'];path=f'/api/admin/yandex/events/{eid}/order'
+    assert a.yf_sync(eid)
+    assert client.post('/api/admin/control',headers=AUTH,json={'event':eid,'round':e['round'],'opened':False,'display':'live'}).is_success
+    def snapshot():return client.get('/api/state').json()['event']
+    before=snapshot()
+    assert [o['label'] for o in before['questions'][0]['options']]==labels
+    colors={o['label']:o['color'] for o in before['questions'][0]['options']}
+    assert before['rounds'][0]['results'][0]['counts']==[2,1,0,0,0,0,1]
+    assert client.post(path).status_code==401
+    assert client.post(path,headers=AUTH).json()=={'changed':False}
+    order[:]=['Ж','Е','Д','Г','Б','А','В']
+    assert client.post(path,headers=AUTH).json()=={'changed':True}
+    after=snapshot()
+    assert [o['label'] for o in after['questions'][0]['options']]==order
+    assert {o['label']:o['color'] for o in after['questions'][0]['options']}==colors
+    assert after['rounds'][0]['results'][0]=={'counts':[1,0,0,0,0,1,2],'total':4}
+    assert a.yf_sync(eid)
+    assert snapshot()['rounds'][0]['results'][0]==after['rounds'][0]['results'][0]
+    rows=list(csv.reader(io.StringIO(client.get(f'/api/admin/export/{eid}',headers=AUTH).content.decode('utf-8-sig')),delimiter=';'))
+    assert [r[3] for r in rows[1:]]==order
+    order[0]='Новый вариант'
+    assert client.post(path,headers=AUTH).status_code==409
+    assert snapshot()['questions']==after['questions']
