@@ -665,3 +665,47 @@ def test_yandex_display_question_order(client,monkeypatch):
     assert client.post('/api/admin/control',headers=AUTH,json={'event':eid,'round':rid,'opened':False,'display':'hidden'}).is_success
     assert client.get('/api/admin/state',headers=AUTH).json()['event']['presentation']['order']==[1]
     assert 'results' not in client.get('/api/state').json()['event']['rounds'][0]
+
+@pytest.mark.parametrize('size,multi',[(7,False),(30,True),(200,True)])
+def test_yandex_many_options(client,monkeypatch,size,multi):
+    import csv,io
+    from openpyxl import load_workbook
+    import yandex_forms as yf
+    sid='c'*24
+    labels=[f'Вариант {i+1}' for i in range(size)]
+    def mock(org,token,path,params=None):
+        if path=='/v1/users/me/':return {}
+        if path=='/v1/surveys':return {'result':[]}
+        if path.endswith('/questions'):return {'pages':[{'items':[{'id':10,'label':'Длинный вопрос','type':'enum','widget':'checkbox' if multi else 'radio','items':[{'label':v} for v in labels]}]}]}
+        if '/answers' in path:return {'columns':[{'id':10}],'answers':[{'id':1,'data':[{'value':[labels[0],labels[-1]] if multi else labels[-1]}]},{'id':2,'data':[{'value':labels[-1]}]}]}
+        raise AssertionError(path)
+    monkeypatch.setattr(yf,'request',mock)
+    assert client.put('/api/admin/yandex',headers=AUTH,json={'org':'123456','token':'mock-secret-123'}).is_success
+    question=client.get('/api/admin/yandex/forms/'+sid,headers=AUTH).json()['questions'][0]
+    assert question['supported'] and len(question['options'])==size
+    result=client.post('/api/admin/yandex/events',headers=AUTH,json={'form_id':sid,'title':'Длинный список','questions':[10]})
+    assert result.is_success,result.text
+    event=result.json()
+    assert a.yf_sync(event['id'])
+    assert client.post('/api/admin/control',headers=AUTH,json={'event':event['id'],'round':event['round'],'opened':False,'display':'live'}).is_success
+    r=client.get('/api/state').json()['event']['rounds'][0]['results'][0]
+    assert len(r['counts'])==size and r['total']==2 and r['counts'][-1]==2 and r['counts'][0]==int(multi)
+    eid=event['id']
+    csv_response=client.get(f'/api/admin/export/{eid}',headers=AUTH)
+    assert len(list(csv.reader(io.StringIO(csv_response.content.decode('utf-8-sig')),delimiter=';')))==size+1
+    xlsx=client.get(f'/api/admin/report/{eid}/xlsx',headers=AUTH)
+    assert xlsx.is_success,xlsx.text if not xlsx.is_success else ''
+    wb=load_workbook(io.BytesIO(xlsx.content))
+    assert wb['Результаты'].max_row==size+1 and len(wb['Вопрос 1']._charts)==(size+19)//20
+    assert client.get(f'/api/admin/report/{eid}/pdf',headers=AUTH).content.startswith(b'%PDF')
+    backup=client.get('/api/admin/backup',headers=AUTH)
+    assert client.post('/api/admin/restore',headers=AUTH,content=backup.content).is_success
+    assert client.get('/api/admin/state',headers=AUTH).json()['event']['rounds'][0]['results'][0]==r
+    # Local ballots retain the existing six-option limit.
+    assert client.post('/api/admin/event',headers=AUTH,json={'title':'Локальное','rounds':['Этап'],'questions':[{'question':'Вопрос','options':question['options'][:7]}]}).status_code==422
+
+def test_yandex_option_limit(monkeypatch):
+    import yandex_forms as yf
+    monkeypatch.setattr(yf,'request',lambda *args: {'pages':[{'items':[{'id':10,'label':'Вопрос','type':'enum','items':[{'label':str(i)} for i in range(yf.MAX_OPTIONS+1)]}]}]})
+    q=yf.questions('123','secret','a'*24)[0]
+    assert not q['supported'] and q['option_count']==yf.MAX_OPTIONS+1

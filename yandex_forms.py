@@ -1,5 +1,5 @@
 """Read-only Yandex Forms REST adapter. Persist aggregates, never respondent data."""
-import json,re,time
+import colorsys,json,re,time
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError,URLError
 from urllib.parse import urlsplit,urlencode
@@ -7,6 +7,14 @@ from datetime import datetime
 HOST='api.forms.yandex.net'
 BASE='https://'+HOST
 COLORS=['#0f9f78','#df5363','#397dd8','#bd8c22','#895bd4','#168da4']
+MAX_OPTIONS=200
+MAX_OPTION_LABEL=300
+
+def option_color(i):
+    if i<len(COLORS):return COLORS[i]
+    rgb=colorsys.hls_to_rgb((i*0.61803398875)%1,0.44+0.10*((i//12)%2),0.65)
+    return '#'+''.join(f'{round(c*255):02x}' for c in rgb)
+
 class FormsError(Exception): pass
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
@@ -51,8 +59,8 @@ def questions(org,token,sid):
             items=q.get('items') or []
             labels=[str(x.get('label','')) for x in items if isinstance(x,dict)]
             if kind=='boolean': labels=['Да','Нет']
-            supported=kind=='boolean' or (kind=='enum' and not q.get('data_source') and not q.get('modify_choices') and 2<=len(labels)<=6 and len(set(labels))==len(labels) and all(0<len(x)<=80 and x.strip() for x in labels))
-            result.append({'id':int(q['id']),'label':str(q.get('label') or 'Вопрос')[:300],'kind':kind,'multi':widget=='checkbox' and not any(v.get('type')=='single' for v in q.get('validators',[]) if isinstance(v,dict)),'supported':supported,'options':[{'label':x,'color':COLORS[i]} for i,x in enumerate(labels)] if supported else []})
+            supported=kind=='boolean' or (kind=='enum' and not q.get('data_source') and not q.get('modify_choices') and 2<=len(labels)<=MAX_OPTIONS and len(set(labels))==len(labels) and all(0<len(x)<=MAX_OPTION_LABEL and x.strip() for x in labels))
+            result.append({'id':int(q['id']),'label':str(q.get('label') or 'Вопрос')[:300],'kind':kind,'multi':widget=='checkbox' and not any(v.get('type')=='single' for v in q.get('validators',[]) if isinstance(v,dict)),'supported':supported,'option_count':len(labels),'options':[{'label':x,'color':option_color(i)} for i,x in enumerate(labels)] if supported else []})
     return result
 def validate_date(value):
     if not value:return ''
@@ -68,12 +76,15 @@ def aggregate(org,token,sid,spec,date_from='',date_to=''):
     if date_to:params['date_to']=date_to
     counts=[{'counts':[0]*len(q['options']),'total':0} for q in spec]
     seen=set();pages=set();columns=None;start=time.monotonic()
+    option_indices=[{o['label']:j for j,o in enumerate(q['options'])} for q in spec]
+    positions=None
     for _ in range(400):
         if time.monotonic()-start>120:raise FormsError('Превышено время синхронизации: сузьте период')
         data=request(org,token,path,params);params=None
         if data.get('columns') is not None:
             columns=[str(col.get('id')) for col in data['columns']]
         if columns is None or any(str(q['id']) not in columns for q in spec):raise FormsError('Структура формы изменилась: создайте новое мероприятие')
+        positions=[columns.index(str(q['id'])) for q in spec]
         rows=data.get('answers')
         if not isinstance(rows,list):raise FormsError('Некорректный список ответов')
         for row in rows:
@@ -84,18 +95,18 @@ def aggregate(org,token,sid,spec,date_from='',date_to=''):
             values=row.get('data')
             if not isinstance(values,list) or len(values)!=len(columns):raise FormsError('Структура ответов изменилась')
             for i,q in enumerate(spec):
-                item=values[columns.index(str(q['id']))]
+                item=values[positions[i]]
                 if not isinstance(item,dict) or item.get('value') is None:continue
                 value=item['value']
                 if q['kind']=='boolean' and isinstance(value,bool): value=['Да' if value else 'Нет']
                 if not isinstance(value,list):value=[value]
                 if not value:continue
-                labels=[o['label'] for o in q['options']]
+                labels=option_indices[i]
                 indices=set()
                 for v in value:
                     if isinstance(v,dict):v=v.get('label',v.get('text'))
                     if not isinstance(v,str) or v not in labels:raise FormsError('Варианты ответа изменились или не поддерживаются')
-                    indices.add(labels.index(v))
+                    indices.add(labels[v])
                 if len(indices)>1 and not q['multi']:raise FormsError('Обнаружен множественный ответ в одиночном вопросе')
                 counts[i]['total']+=1
                 for j in indices:counts[i]['counts'][j]+=1

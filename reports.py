@@ -31,9 +31,24 @@ def make_report(title,questions,rounds,fmt):
                 for cell in sheet[sheet.max_row][1:]:cell.number_format='0.0%'
             sheet.column_dimensions['A'].width=42
             for col in list(sheet.columns)[1:]:sheet.column_dimensions[col[0].column_letter].width=20
-            chart=BarChart();chart.title='Доли ответов';chart.y_axis.numFmt='0%';chart.y_axis.scaling.max=1
-            chart.add_data(Reference(sheet,min_col=2,max_col=len(rounds)+1,min_row=2,max_row=sheet.max_row),titles_from_data=True)
-            chart.set_categories(Reference(sheet,min_col=1,min_row=3,max_row=sheet.max_row));sheet.add_chart(chart,'A11')
+            # Preserve all rows; large horizontal charts are divided into readable groups.
+            last_row=sheet.max_row
+            if len(q['options'])<=6:
+                chart=BarChart();chart.title='Доли ответов';chart.y_axis.numFmt='0%';chart.y_axis.scaling.max=1
+                chart.add_data(Reference(sheet,min_col=2,max_col=len(rounds)+1,min_row=2,max_row=last_row),titles_from_data=True)
+                chart.set_categories(Reference(sheet,min_col=1,min_row=3,max_row=last_row));sheet.add_chart(chart,'A11')
+            else:
+                from openpyxl.chart import Series
+                anchor=last_row+3
+                for first in range(3,last_row+1,20):
+                    end=min(first+19,last_row)
+                    chart=BarChart();chart.type='bar';chart.title=f'Варианты {first-2}–{end-2} из {len(q["options"])}'
+                    chart.x_axis.numFmt='0%';chart.x_axis.scaling.max=1
+                    chart.width=28;chart.height=max(8,3+0.65*(end-first+1))
+                    for col,(name,_) in enumerate(rounds,2):
+                        chart.append(Series(Reference(sheet,min_col=col,min_row=first,max_row=end),title=safe_cell(name)))
+                    chart.set_categories(Reference(sheet,min_col=1,min_row=first,max_row=end));sheet.add_chart(chart,f'A{anchor}')
+                    anchor+=int(chart.height*2.0)+4
         wb.save(out);return out.getvalue(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     from xml.sax.saxutils import escape
     from reportlab.lib import colors
