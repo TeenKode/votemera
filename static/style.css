@@ -187,3 +187,33 @@ body[data-mode=display][data-connection=offline] .screen-stage:after{content:'Н
 .yandex-refresh-questions{max-height:50vh;overflow:auto;min-width:0;overscroll-behavior:contain;padding:0 4px}.yandex-refresh-questions .management-meta{min-width:0;overflow-wrap:anywhere}.yandex-refresh-questions input[type=checkbox]{flex:0 0 auto}.yandex-refresh-questions .management-row{align-items:center}
 
 .external-cross-view{min-width:0;width:100%}.external-cross-panel .cross-group{min-width:0;display:grid;gap:6px}.external-cross-panel .overview-metric{gap:12px}.external-cross-panel .overview-metric span{overflow-wrap:anywhere;min-width:0}.external-cross-panel .cross-table th{max-width:190px;white-space:normal;overflow-wrap:anywhere}.cross-main .external-cross-panel .cross-scroll{overflow:visible;max-height:none}.external-cross-panel .cross-note{margin:8px 0 0}
+
+/* High-contrast projection, isolated from terminals and administration. */
+body[data-mode=display][data-display-style=projector]{color-scheme:light;--bg:#fff;--panel:#f3f5f7;--fg:#101820;--muted:#263748;--line:#708090;--accent:#075b62;background:#fff}
+body[data-mode=display][data-display-style=projector] footer{display:none}
+body[data-mode=display][data-display-style=projector] header{padding-block:4px}
+body[data-mode=display][data-display-style=projector] .brand small{display:none}
+body[data-mode=display][data-display-style=projector] .screen-stage .display-main{gap:clamp(5px,1vh,12px);padding:clamp(8px,1.5vmin,20px)}
+body[data-mode=display][data-display-style=projector] .screen-stage .display-heading h1{font-size:clamp(26px,4.3vmin,60px)}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-pair h2,
+body[data-mode=display][data-display-style=projector] .screen-stage .spotlight .question-group h2{font-size:clamp(22px,3.8vmin,54px);line-height:1.14}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-pair{padding:8px 12px}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-table th,
+body[data-mode=display][data-display-style=projector] .screen-stage .overview-metric,
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-top,
+body[data-mode=display][data-display-style=projector] .screen-stage .metric-label span{font-size:clamp(19px,3.4vmin,48px);font-weight:700;line-height:1.15}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-table th:first-child{width:36%}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-table td{border:1px solid var(--line);padding:clamp(5px,1.1vmin,16px)}
+body[data-mode=display][data-display-style=projector] .screen-stage .heat-cell strong,
+body[data-mode=display][data-display-style=projector] .screen-stage .result-stats .count{font-size:clamp(28px,5.5vmin,76px);font-weight:800;line-height:1.05}
+body[data-mode=display][data-display-style=projector] .screen-stage .heat-cell small,
+body[data-mode=display][data-display-style=projector] .screen-stage .result-stats .share{font-size:clamp(17px,2.8vmin,38px);font-weight:700;color:var(--fg)}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-note{font-size:clamp(13px,1.9vmin,24px);margin:2px 0}
+body[data-mode=display][data-display-style=projector] .screen-stage .external-cross-view{flex:1 0 auto;display:flex;flex-direction:column;gap:6px}
+body[data-mode=display][data-display-style=projector] .screen-stage .external-cross-panel{flex:1 0 auto;align-content:center}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-top h2{font-size:clamp(20px,3vmin,42px)}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-group>.cross-top strong{font-size:clamp(20px,3.6vmin,50px)}
+body[data-mode=display][data-display-style=projector] .screen-stage .display-nav{font-size:clamp(16px,2.2vmin,28px)}
+body[data-mode=display][data-display-style=projector] .screen-stage .cross-pair small{font-size:clamp(13px,1.8vmin,24px)}
+body[data-mode=display][data-display-style=projector] .screen-stage .external-status:not([hidden]){font-size:clamp(13px,1.8vmin,24px)}
+.display-preview[data-display-style=projector] .overview-metric{font-size:1.2rem;font-weight:700}
