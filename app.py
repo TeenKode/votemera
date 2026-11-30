@@ -211,6 +211,16 @@ class Question(BaseModel):
     description: str = Field(default="",max_length=300)
     confirm: bool = False
     show_if: Condition | None = None
+class ImportedOption(BaseModel):
+    label: str = Field(min_length=1,max_length=300)
+    color: str = Field(pattern=r'^#[0-9a-fA-F]{6}$')
+
+class ImportedQuestion(BaseModel):
+    question: str = Field(min_length=1,max_length=300)
+    options: list[ImportedOption] = Field(min_length=2,max_length=200)
+    description: str = Field(default='',max_length=300)
+    multi: bool = False
+
 class Event(BaseModel):
     title: str = Field(min_length=1,max_length=120)
     question: str | None = Field(default=None,min_length=1,max_length=300)
@@ -782,13 +792,15 @@ def restore_database(path):
                 for e in source.execute('SELECT * FROM events').fetchall():
                     qs=questions(e)
                     if not 1<=len(qs)<=12: fail(422,'Некорректная анкета')
-                    for q in qs: Question.model_validate(q)
                     ext=external_source(source,e['id'])
+                    for q in qs: (ImportedQuestion if ext else Question).model_validate(q)
                     if ext:
                         if not re.fullmatch(r'[a-f0-9]{24}',ext['form_id']): fail(422,'Неверный ID формы')
                         ag=json.loads(ext['aggregate']); rr=ag['results']; spec=json.loads(ext['spec'])
                         if len(rr)!=len(qs) or len(spec)!=len(qs) or type(ag['total']) is not int or ag['total']<0: fail(422,'Некорректная статистика формы')
-                        for q,r in zip(qs,rr):
+                        for q,r,sp in zip(qs,rr,spec):
+                            if sp['options']!=q['options'] or bool(sp['multi'])!=bool(q.get('multi')): fail(422,'Структура импортированного вопроса не совпадает')
+                            if len({o['label'] for o in q['options']})!=len(q['options']): fail(422,'Повторяющиеся варианты ответа')
                             if len(r['counts'])!=len(q['options']) or type(r['total']) is not int or not 0<=r['total']<=ag['total'] or any(type(n) is not int or not 0<=n<=r['total'] for n in r['counts']): fail(422,'Некорректная статистика формы')
                     for r in source.execute('SELECT * FROM rounds WHERE event_id=?',(e['id'],)).fetchall():
                         for vote in source.execute('SELECT DISTINCT question_index,choice FROM votes WHERE round_id=?',(r['id'],)):

@@ -225,12 +225,13 @@ function analyticsOverview(parent,s){
   const n=rounds.reduce((total,r)=>total+(r.total||0),0);
   summary.replaceChildren(kpi(n,rounds.length>1?'Анкет по выбранным этапам':'Получено анкет'),kpi(fresh.event.questions.length,'Вопросов'));
   if(fresh.external)summary.append(kpi(fresh.external.last_sync?new Date(fresh.external.last_sync*1000).toLocaleTimeString('ru-RU'):'—','Последняя синхронизация'),el('p','notice',fresh.external.stale?'Показаны сохранённые данные · синхронизация приостановлена или недоступна':!fresh.external.last_sync?'Ожидание первой синхронизации':'Яндекс Формы · автоматическое обновление'));
-  charts.replaceChildren();
+  const scrolls=[...charts.querySelectorAll('.overview-long-options')].map(node=>node.scrollTop);charts.replaceChildren();
   for(const [i,q] of fresh.event.questions.entries()){
    const card=el('section','overview-question');card.append(el('small','muted','Вопрос '+(i+1)),el('h3','',q.question));if(q.multi)card.append(el('small','muted','Множественный выбор · доля ответивших'));
-   for(const r of rounds){const result=r.results?.[i];if(!result)continue;const group=el('div','overview-question-round');group.append(el('p','muted',r.name+' · ответили '+result.total+' из '+r.total));for(const [j,o] of q.options.entries()){const count=result.counts[j]||0,share=pct(count,result.total),bar=el('div','bar'),fill=el('div','segment');fill.style.background=o.color;fill.style.width=share+'%';bar.append(fill);group.append(add(el('div','overview-metric'),el('span','',o.label),el('strong','',count+' · '+fmt(share)+'%')),bar)}card.append(group)}
+   for(const r of rounds){const result=r.results?.[i];if(!result)continue;const group=el('div','overview-question-round'),items=el('div',q.options.length>6?'overview-long-options':'');group.append(el('p','muted',r.name+' · ответили '+result.total+' из '+r.total));if(q.options.length>6){group.append(el('p','muted',q.options.length+' вариантов · прокрутите список'));items.tabIndex=0;items.setAttribute('aria-label','Варианты: '+q.question)}for(const [j,o] of q.options.entries()){const count=result.counts[j]||0,share=pct(count,result.total),bar=el('div','bar'),fill=el('div','segment');fill.style.background=o.color;fill.style.width=share+'%';bar.append(fill);items.append(add(el('div','overview-metric'),el('span','',o.label),el('strong','',count+' · '+fmt(share)+'%')),bar)}group.append(items);card.append(group)}
    charts.append(card);
   }
+  charts.querySelectorAll('.overview-long-options').forEach((node,i)=>node.scrollTop=scrolls[i]||0);
  }
  stage.onchange=draw;
  let crossUpdate=()=>{};
@@ -260,12 +261,23 @@ function renderDisplay(){
  if(displayPageScope!==pageScope){displayPageScope=pageScope;displayPage=0;displayFocus=-1}
  if(displayFocus>=qs.length||(!ordered.includes(displayFocus)&&displayFocus!==-1))displayFocus=-1;
  if(s.scenarioQuestion>=0&&ordered.includes(s.scenarioQuestion))displayFocus=s.scenarioQuestion;
- const questionPages=displayFocus===-1?Math.max(1,Math.ceil(ordered.length/pageSize)):1,pages=questionPages*roundPages;
+ const selected=displayFocus===-1?ordered:[displayFocus],questionPlan=[];let normal=[];
+ const flush=()=>{while(normal.length)questionPlan.push({indices:normal.splice(0,pageSize),offset:0,limit:null})};
+ for(const i of selected){
+  const q=qs[i];
+  if(q.options.length<=6){normal.push(i);continue}
+  flush();
+  const h=fitStage?.clientHeight||innerHeight,w=fitStage?.clientWidth||innerWidth;
+  const long=q.options.some(o=>o.label.length>80),limit=long?(h<550||w<600?2:3):h<550||w<600?4:6;
+  for(let offset=0;offset<q.options.length;offset+=limit)questionPlan.push({indices:[i],offset,limit});
+ }
+ flush();if(!questionPlan.length)questionPlan.push({indices:[],offset:0,limit:null});
+ const questionPages=questionPlan.length,pages=questionPages*roundPages;
  displayPage=Math.min(displayPage,pages-1);
  const questionPage=displayPage%questionPages,roundPage=Math.floor(displayPage/questionPages);
  const rounds=allRounds.slice(roundPage*roundSize,(roundPage+1)*roundSize);
- const indices=displayFocus===-1?ordered.slice(questionPage*pageSize,(questionPage+1)*pageSize):[displayFocus];
- const sig=JSON.stringify([s.event.id,s.event.title,qs,s.display,s.settings,s.external?.stale,!!s.external?.last_sync,rounds.map(r=>[r.id,r.name]),s.opened,displayFocus,displayPage,ordered,s.scenarioQuestion,s.scenario,pageSize,pages]);
+ const {indices,offset,limit}=questionPlan[questionPage];
+ const sig=JSON.stringify([s.event.id,s.event.title,qs,s.display,s.settings,s.external?.stale,!!s.external?.last_sync,rounds.map(r=>[r.id,r.name]),s.opened,displayFocus,displayPage,ordered,s.scenarioQuestion,s.scenario,pageSize,pages,offset,limit]);
  if(main.dataset.sig===sig){if(s.display!=='hidden'){for(const i of indices){for(const r of rounds)updateChart(r,s,i);if(comparison)updateDelta(s,comparison,i)}updateTotals(rounds)}return}
  clearInterval(rotateTimer);main.dataset.sig=sig;main.className='display-main'+(indices.length===1?' spotlight':'')+(s.display==='compare'?' compare-mode':'');
  const top=el('div','display-heading');const labels=el('div');labels.append(el('div','eyebrow',s.external?'Яндекс Формы · онлайн':s.display==='compare'?'Сравнение этапов':s.opened?'Голосование открыто':'Голосование завершено'),el('h1','',s.event.title));top.append(labels);
@@ -282,15 +294,16 @@ function renderDisplay(){
   if(s.settings.display_rotate>0)rotateTimer=setInterval(()=>go(1),s.settings.display_rotate*1000);
  }main.append(controls)}
  const grid=el('div',indices.length>1?'question-grid':'question-single');grid.dataset.size=indices.length;main.append(grid);
- for(const i of indices){const q=qs[i],chart=q.multi?'bars':s.settings.chart,group=el('section','question-group');group.style.setProperty('--order',indices.indexOf(i));group.append(el('div','question-kicker','ВОПРОС '+String(i+1).padStart(2,'0')),el('h2','',q.question));if(q.multi)group.append(el('p','muted','Множественный выбор · доля ответивших'));
+ for(const i of indices){const q=qs[i],chart=q.multi||limit?'bars':s.settings.chart,group=el('section','question-group');group.style.setProperty('--order',indices.indexOf(i));group.append(el('div','question-kicker','ВОПРОС '+String(i+1).padStart(2,'0')),el('h2','',q.question));if(q.multi)group.append(el('p','muted','Множественный выбор · доля ответивших'));
+ if(limit)group.append(el('p','muted option-page-label',`Варианты ${offset+1}–${Math.min(offset+limit,q.options.length)} из ${q.options.length}`));
  const panels=el('div','round-panels');group.append(panels);grid.append(group);
- for(const r of rounds){const panel=el('section','panel result-panel');panel.id='round-'+r.id+'-'+i;panel.append(add(el('div','round-title'),el('strong','',r.name),el('span','total')));
- const stats=el('div','stats result-stats');for(const o of q.options){const metric=el('div','metric');metric.style.setProperty('--option-color',o.color);metric.append(add(el('span','metric-label'),el('i','swatch'),el('span','',o.label)),add(el('div','metric-values'),el('b','count'),el('small','share')));if(chart==='bars'){const bar=el('div','bar'),seg=el('div','segment');seg.style.background=o.color;seg.style.width='0%';bar.append(seg);metric.append(bar)}stats.append(metric)}if(chart==='donut'){const donut=el('div','donut');donut.setAttribute('role','img');donut.setAttribute('aria-label','Распределение ответов');panel.append(add(el('div','donut-layout'),donut,stats))}else panel.append(stats);
+ for(const r of rounds){const panel=el('section','panel result-panel');panel.id='round-'+r.id+'-'+i;panel.dataset.optionOffset=String(offset);panel.append(add(el('div','round-title'),el('strong','',r.name),el('span','total')));
+ const stats=el('div','stats result-stats');for(const o of (limit?q.options.slice(offset,offset+limit):q.options)){const metric=el('div','metric');metric.style.setProperty('--option-color',o.color);metric.append(add(el('span','metric-label'),el('i','swatch'),el('span','',o.label)),add(el('div','metric-values'),el('b','count'),el('small','share')));if(chart==='bars'){const bar=el('div','bar'),seg=el('div','segment');seg.style.background=o.color;seg.style.width='0%';bar.append(seg);metric.append(bar)}stats.append(metric)}if(chart==='donut'){const donut=el('div','donut');donut.setAttribute('role','img');donut.setAttribute('aria-label','Распределение ответов');panel.append(add(el('div','donut-layout'),donut,stats))}else panel.append(stats);
  if(chart==='stack'){const bar=el('div','stack');for(const o of q.options){const seg=el('div','segment');seg.style.background=o.color;seg.style.width='0%';bar.append(seg)}panel.append(bar)}panels.append(panel);updateChart(r,s,i)}
  if(comparison){const delta=el('section','delta-panel');delta.id='delta-'+i;group.append(delta);updateDelta(s,comparison,i)}}
 }
 function updateTotals(rounds){for(const t of main.querySelectorAll('.total-tile')){const r=rounds.find(x=>String(x.id)===t.dataset.round);numeric(t.querySelector('.total-number'),r?.total??0,countText)}}
-function updateChart(r,s,i){const panel=$('round-'+r.id+'-'+i),res=r.results?.[i];if(!panel||!res)return;panel.querySelector('.total').textContent='Ответили: '+res.total+' из '+r.total;panel.querySelectorAll('.count').forEach((n,j)=>{n.hidden=!s.settings.show_count;numeric(n,res.counts[j],countText)});panel.querySelectorAll('.share').forEach((n,j)=>{n.hidden=!s.settings.show_percent;numeric(n,pct(res.counts[j],res.total),shareText)});panel.querySelectorAll('.segment').forEach((n,j)=>{n.style.width=pct(res.counts[j],res.total)+'%'});const donut=panel.querySelector('.donut');if(donut){let start=0;const stops=res.counts.map((n,j)=>{const end=start+pct(n,res.total);const value=s.event.questions[i].options[j].color+' '+start+'% '+end+'%';start=end;return value});donut.style.background=res.total?'conic-gradient('+stops.join(',')+')':'var(--line)';donut.setAttribute('aria-label',s.event.questions[i].options.map((o,j)=>o.label+': '+fmt(pct(res.counts[j],res.total))+'%').join(', '))}}
+function updateChart(r,s,i){const panel=$('round-'+r.id+'-'+i),res=r.results?.[i];if(!panel||!res)return;const offset=Number(panel.dataset.optionOffset||0);panel.querySelector('.total').textContent='Ответили: '+res.total+' из '+r.total;panel.querySelectorAll('.count').forEach((n,j)=>{n.hidden=!s.settings.show_count;numeric(n,res.counts[offset+j],countText)});panel.querySelectorAll('.share').forEach((n,j)=>{n.hidden=!s.settings.show_percent;numeric(n,pct(res.counts[offset+j],res.total),shareText)});panel.querySelectorAll('.segment').forEach((n,j)=>{n.style.width=pct(res.counts[offset+j],res.total)+'%'});const donut=panel.querySelector('.donut');if(donut){let start=0;const stops=res.counts.map((n,j)=>{const end=start+pct(n,res.total);const value=s.event.questions[i].options[j].color+' '+start+'% '+end+'%';start=end;return value});donut.style.background=res.total?'conic-gradient('+stops.join(',')+')':'var(--line)';donut.setAttribute('aria-label',s.event.questions[i].options.map((o,j)=>o.label+': '+fmt(pct(res.counts[j],res.total))+'%').join(', '))}}
 function updateDelta(s,[first,last],i){const node=$('delta-'+i);if(!node)return;const ar=first.results[i],br=last.results[i],view=el('section','delta-panel');view.id=node.id;view.append(el('h3','','Изменение: '+first.name+' → '+last.name));if(!ar.total||!br.total){view.append(el('p','muted','Для сравнения нужны голоса в обоих этапах'));patchView(node,view);return}const row=el('div','delta');s.event.questions[i].options.forEach((o,j)=>{const diff=br.counts[j]-ar.counts[j],dp=pct(br.counts[j],br.total)-pct(ar.counts[j],ar.total);row.append(add(el('div'),el('span','',o.label),el('b','',(diff>0?'+':'')+diff+' голосов'),el('small','muted',(dp>0?'+':'')+fmt(dp)+' п. п.')))});view.append(row,el('p','muted','Разница общих результатов, не число участников, изменивших мнение.'));patchView(node,view)}
 let heartbeatBusy=false;
 async function heartbeat(){if(mode!=='vote'||!online||heartbeatBusy||(state?.terminal_key_required&&!key))return;heartbeatBusy=true;const sentKey=key;
@@ -472,11 +485,11 @@ function displayAppearance(parent,s){
  let fresh=s,signature='';
  function draw(){
   const r=fresh.event.rounds.find(r=>r.id===fresh.round),q=fresh.event.questions[fresh.event.presentation?.order?.[0]??0];if(!q)return;const i=fresh.event.questions.indexOf(q),res=r?.results?.[i];if(!res)return;
-  const kind=q.multi?'bars':chart.value,sig=JSON.stringify([q,res,kind,count.checked,percent.checked,theme.value,pageSize.value,rotate.value]);if(sig===signature)return;signature=sig;preview.dataset.theme=theme.value;
+  const kind=q.multi||q.options.length>6?'bars':chart.value,sig=JSON.stringify([q,res,kind,count.checked,percent.checked,theme.value,pageSize.value,rotate.value]);if(sig===signature)return;signature=sig;preview.dataset.theme=theme.value;
   preview.replaceChildren(el('small','muted','ПРЕДПРОСМОТР · реальный вопрос'),el('h3','',q.question),el('small','muted','Ответили: '+res.total),el('p','muted',pageSize.value+' вопрос(а) на страницу · '+(+rotate.value?'смена через '+rotate.value+' с':'ручное переключение')));
-  if(q.multi)preview.append(el('small','muted','Для множественного выбора используются отдельные полосы.'));
+  if(q.multi)preview.append(el('small','muted','Для множественного выбора используются отдельные полосы.'));if(q.options.length>6)preview.append(el('p','muted','Длинный список: отдельные полосы, несколько страниц. Первые 6 из '+q.options.length+' вариантов.'));
   const segments=el('div',kind==='donut'?'preview-donut':'stack');let start=0;const stops=[];
-  q.options.forEach((o,j)=>{const n=res.counts[j]||0,p=pct(n,res.total);stops.push(o.color+' '+start+'% '+(start+p)+'%');start+=p;const row=add(el('div','overview-metric'),add(el('span','metric-label'),el('i','preview-dot'),el('span','',o.label)),el('strong','',[count.checked?String(n):'',percent.checked?fmt(p)+'%':''].filter(Boolean).join(' · ')));row.querySelector('.preview-dot').style.background=o.color;preview.append(row);const bar=el('div',kind==='bars'?'bar':'segment'),seg=el('div','segment');if(kind==='bars'){seg.style.background=o.color;seg.style.width=p+'%';bar.append(seg);preview.append(bar)}else if(kind==='stack'){bar.style.background=o.color;bar.style.width=p+'%';segments.append(bar)}});
+  q.options.slice(0,q.options.length>6?6:q.options.length).forEach((o,j)=>{const n=res.counts[j]||0,p=pct(n,res.total);stops.push(o.color+' '+start+'% '+(start+p)+'%');start+=p;const row=add(el('div','overview-metric'),add(el('span','metric-label'),el('i','preview-dot'),el('span','',o.label)),el('strong','',[count.checked?String(n):'',percent.checked?fmt(p)+'%':''].filter(Boolean).join(' · ')));row.querySelector('.preview-dot').style.background=o.color;preview.append(row);const bar=el('div',kind==='bars'?'bar':'segment'),seg=el('div','segment');if(kind==='bars'){seg.style.background=o.color;seg.style.width=p+'%';bar.append(seg);preview.append(bar)}else if(kind==='stack'){bar.style.background=o.color;bar.style.width=p+'%';segments.append(bar)}});
   if(kind==='donut'){segments.style.background=res.total?'conic-gradient('+stops.join(',')+')':'var(--line)';preview.append(segments)}else if(kind==='stack')preview.append(segments);
  }
  controls.addEventListener('input',draw);controls.addEventListener('change',draw);draw();
@@ -543,7 +556,7 @@ function yandexPanel(parent){
  const questions=el('div','management-list');create.append(el('h3','','Вопросы для отображения'),questions);
  let forms=[],offset=0,chosen=[],generation=0;
  async function loadQuestions(){const sid=form.value,g=++generation;questions.replaceChildren();chosen=[];if(!sid)return;title.value=forms.find(f=>f.id===sid)?.name||'';const data=await req('/api/admin/yandex/forms/'+sid);if(!data||g!==generation)return;
- for(const q of data.questions){const row=el('div','management-row'),label=el('div','management-meta');label.append(el('strong','',q.label),el('span','muted',q.supported?q.options.map(o=>o.label).join(' · '):'Тип или количество вариантов пока не поддерживается'));const input=el('input');input.type='checkbox';input.disabled=!q.supported;input.setAttribute('aria-label',q.label);chosen.push({id:q.id,input});row.append(label,input);questions.append(row)}
+ for(const q of data.questions){const row=el('div','management-row'),label=el('div','management-meta');label.append(el('strong','',q.label),el('span','muted',q.supported?(q.options.length+' вариантов · '+q.options.slice(0,5).map(o=>o.label).join(' · ')+(q.options.length>5?' · …':'')):(q.option_count>200?'Более 200 вариантов — превышен лимит импорта':'Тип или варианты ответа пока не поддерживаются')));const input=el('input');input.type='checkbox';input.disabled=!q.supported;input.setAttribute('aria-label',q.label);chosen.push({id:q.id,input});row.append(label,input);questions.append(row)}
  }
  async function loadForms(n=0){const data=await req('/api/admin/yandex/forms?search='+encodeURIComponent(search.value)+'&offset='+n);if(!data)return;offset=n;forms=data.forms;form.replaceChildren(...forms.map(f=>{const o=el('option','',f.name+(f.published?'':' (не опубликована)'));o.value=f.id;return o}));next.disabled=forms.length<50;prev.disabled=!offset;await loadQuestions()}
  form.onchange=loadQuestions;create.insertBefore(add(el('div','actions'),btn('Загрузить формы',()=>loadForms(0)),prev,next),title.previousElementSibling);
