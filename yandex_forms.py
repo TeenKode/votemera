@@ -92,7 +92,7 @@ def validate_date(value):
         if d.tzinfo is None:raise ValueError()
         return d.isoformat()
     except ValueError:raise FormsError('Укажите дату и время с часовым поясом')
-def aggregate(org,token,sid,spec,date_from='',date_to=''):
+def aggregate(org,token,sid,spec,date_from='',date_to='',pair=None):
     path='/v1/surveys/'+form_id(sid)+'/answers'
     params={'format':'default','use_slugs':'false','ordering':'asc','page_size':50,'questions':','.join(str(q['id']) for q in spec)}
     if date_from:params['date_from']=date_from
@@ -101,6 +101,13 @@ def aggregate(org,token,sid,spec,date_from='',date_to=''):
     seen=set();pages=set();columns=None;start=time.monotonic()
     option_indices=[{o['label']:j for j,o in enumerate(q['options'])} for q in spec]
     positions=None
+    cross=None
+    if pair is not None:
+        first,second=pair
+        if first==second or not 0<=first<len(spec) or not 0<=second<len(spec):
+            raise FormsError('Неверная пара вопросов')
+        cross=dict(pair=[first,second],matrix=[[0]*len(spec[second]['options']) for _ in spec[first]['options']],
+                   totals=[0]*len(spec[first]['options']),total=0)
     for _ in range(400):
         if time.monotonic()-start>120:raise FormsError('Превышено время синхронизации: сузьте период')
         data=request(org,token,path,params);params=None
@@ -117,6 +124,8 @@ def aggregate(org,token,sid,spec,date_from='',date_to=''):
             seen.add(rid)
             values=row.get('data')
             if not isinstance(values,list) or len(values)!=len(columns):raise FormsError('Структура ответов изменилась')
+            if time.monotonic()-start>120:raise FormsError('Превышено время синхронизации: сузьте период')
+            paired={}
             for i,q in enumerate(spec):
                 item=values[positions[i]]
                 if not isinstance(item,dict) or item.get('value') is None:continue
@@ -133,8 +142,19 @@ def aggregate(org,token,sid,spec,date_from='',date_to=''):
                 if len(indices)>1 and not q['multi']:raise FormsError('Обнаружен множественный ответ в одиночном вопросе')
                 counts[i]['total']+=1
                 for j in indices:counts[i]['counts'][j]+=1
+                if cross is not None and i in pair:paired[i]=indices
+            if cross is not None and paired.get(first) and paired.get(second):
+                cross['total']+=1
+                for i in paired[first]:
+                    cross['totals'][i]+=1
+                    for j in paired[second]:cross['matrix'][i][j]+=1
         nxt=(data.get('next') or {}).get('next_url')
-        if not nxt:return {'total':len(seen),'results':counts}
+        if not nxt:
+            result={'total':len(seen),'results':counts}
+            if cross is not None:
+                cross['unpaired']=len(seen)-cross['total']
+                result['cross']=cross
+            return result
         u=urlsplit(nxt)
         expected='/v1/surveys/'+form_id(sid)+'/answers'
         if u.scheme or u.netloc or u.fragment or u.path not in (expected,expected.removeprefix('/v1')):raise FormsError('Некорректная ссылка следующей страницы')

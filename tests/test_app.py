@@ -869,3 +869,44 @@ def test_yandex_refresh_structure_atomic_and_preserves_event(client,monkeypatch)
     assert a.yf_sync(eid)
     backup=client.get('/api/admin/backup',headers=AUTH)
     assert client.post('/api/admin/restore',headers=AUTH,content=backup.content).is_success
+
+
+def test_yandex_cross_multi_pairs_and_visibility(client,monkeypatch):
+    sid='9'*24
+    def request(org,token,path,params=None):
+        if path=='/v1/surveys':return {'result':[]}
+        if path.endswith('/questions'):return {'pages':[{'items':[
+            {'id':10,'label':'Группа','type':'enum','widget':'checkbox','items':[{'label':'А'},{'label':'Б'}]},
+            {'id':11,'label':'Инструменты','type':'enum','widget':'checkbox','items':[{'label':'X'},{'label':'Y'}]}
+        ]}]}
+        if '/answers' in path:return {'columns':[{'id':10},{'id':11}],'answers':[
+            {'id':1,'data':[{'value':['А','Б','А']},{'value':['X','Y','Y']}]},
+            {'id':2,'data':[{'value':['А']},{'value':['Y']}]},
+            {'id':3,'data':[{'value':['Б']},{'value':None}]},
+            {'id':4,'data':[{'value':None},{'value':['X']}]},
+            {'id':1,'data':[{'value':['А']},{'value':['X']}]}
+        ]}
+        return {}
+    monkeypatch.setattr(a.yf,'request',request)
+    assert client.put('/api/admin/yandex',headers=AUTH,json={'org':'123456','token':'mock-token-123'}).is_success
+    e=client.post('/api/admin/yandex/events',headers=AUTH,json={'form_id':sid,'title':'Связи','questions':[10,11]}).json()
+    eid=e['id'];rid=e['round']
+    assert a.yf_sync(eid)
+    assert client.post('/api/admin/control',headers=AUTH,json={'event':eid,'round':rid,'opened':False,'display':'analysis'}).is_success
+    def cross():return client.get('/api/state').json()['event']['rounds'][0]['cross']
+    assert cross()=={'matrix':[[1,2],[1,1]],'totals':[2,1],'total':2,'unpaired':2}
+    assert 'cross' not in client.get('/api/state?view=vote').json()['event']['rounds'][0]
+    assert client.get(f'/api/admin/cross-export/{eid}').status_code==401
+    report=client.get(f'/api/admin/cross-export/{eid}',headers=AUTH)
+    assert report.is_success and '100.00' in report.text
+    assert client.put(f'/api/admin/analysis/{eid}',headers=AUTH,json={'first':1,'second':0,'chart':'heatmap'}).is_success
+    assert cross() is None
+    assert client.get(f'/api/admin/cross-export/{eid}',headers=AUTH).status_code==409
+    a.yf_sync_pending(threading.Event())
+    assert cross()=={'matrix':[[1,1],[2,1]],'totals':[1,2],'total':2,'unpaired':2}
+    assert client.patch('/api/admin/live',headers=AUTH,json={'display':'hidden'}).is_success
+    assert 'cross' not in client.get('/api/state').json()['event']['rounds'][0]
+    assert client.get('/api/admin/state',headers=AUTH).json()['event']['rounds'][0]['cross']['total']==2
+    backup=client.get('/api/admin/backup',headers=AUTH)
+    assert client.post('/api/admin/restore',headers=AUTH,content=backup.content).is_success
+    assert client.get('/api/admin/state',headers=AUTH).json()['event']['rounds'][0]['cross']['total']==2

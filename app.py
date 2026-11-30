@@ -30,7 +30,7 @@ from starlette.background import BackgroundTask
 
 import operator_sessions as sessions
 from backup_restore import prepare_data, schema
-from poll_results import (analysis_config, cross_results, external_round, external_source, meta,
+from poll_results import (analysis_config, cross_results, external_cross, external_round, external_source, meta,
                           presentation_config, questions, results)
 from storage_schema import ACCESS_MIGRATIONS, DATA_MIGRATIONS, migrate
 from voting import deadline, is_open, record_ballot, record_vote, terminal_locked
@@ -629,8 +629,10 @@ def apply_control(c, s, eid, rid, opened, display, duration):
         fail(404, 'Мероприятие не найдено')
     if meta(c, eid)['archived']:
         fail(409, 'Сначала восстановите мероприятие из архива')
-    if external_source(c, eid) and (opened or display not in ('live', 'hidden')):
-        fail(409, 'Для Яндекс Форм используйте текущие результаты или скрытие; сбор ответов управляется в Яндексе')
+    if external_source(c, eid) and (opened or display not in ('live', 'hidden','analysis')):
+        fail(409, 'Для Яндекс Форм доступны результаты, связь ответов или скрытие; сбор ответов управляется в Яндексе')
+    if external_source(c,eid) and display=='analysis' and len(questions(c.execute('SELECT * FROM events WHERE id=?',(eid,)).fetchone()))<2:
+        fail(422,'Для анализа необходимы два вопроса')
     if change_voting and opened and update_busy():
         fail(409, 'Дождитесь завершения обновления')
     if not c.execute('SELECT 1 FROM rounds WHERE id=? AND event_id=?', (rid, eid)).fetchone():
@@ -658,9 +660,15 @@ def set_analysis(eid:int,v:AnalysisConfig):
     with db(True) as c:
         e=c.execute('SELECT * FROM events WHERE id=?',(eid,)).fetchone()
         if not e: fail(404,'Мероприятие не найдено')
-        if external_source(c,eid): fail(409,'Перекрёстный анализ для Яндекс Форм пока недоступен')
+        ext=external_source(c,eid)
         if v.first==v.second or max(v.first,v.second)>=len(questions(e)): fail(422,'Выберите два разных вопроса')
         c.execute('INSERT INTO analysis_config VALUES(?,?,?,?) ON CONFLICT(event_id) DO UPDATE SET first_q=excluded.first_q,second_q=excluded.second_q,chart=excluded.chart',(eid,v.first,v.second,v.chart))
+        if ext:
+            ag=json.loads(ext['aggregate'])
+            if external_cross(ag,questions(e),v.first,v.second) is None:
+                ag.pop('cross',None)
+                c.execute('UPDATE yandex_source SET aggregate=?,revision=? WHERE event_id=?',(json.dumps(ag),uuid4().hex,eid))
+                yf_enqueue(c,eid)
     return {'ok':True}
 
 @app.put('/api/admin/presentation/{eid}',dependencies=[Depends(admin)])
@@ -804,6 +812,10 @@ def restore_database(path):
                             if sp['options']!=q['options'] or bool(sp['multi'])!=bool(q.get('multi')): fail(422,'Структура импортированного вопроса не совпадает')
                             if len({o['label'] for o in q['options']})!=len(q['options']): fail(422,'Повторяющиеся варианты ответа')
                             if len(r['counts'])!=len(q['options']) or type(r['total']) is not int or not 0<=r['total']<=ag['total'] or any(type(n) is not int or not 0<=n<=r['total'] for n in r['counts']): fail(422,'Некорректная статистика формы')
+                        if 'cross' in ag:
+                            pair=ag['cross'].get('pair') if isinstance(ag['cross'],dict) else None
+                            ac=analysis_config(source,e['id'],qs)
+                            if not ac or pair!=[ac['first'],ac['second']] or external_cross(ag,qs,*pair) is None:fail(422,'Некорректная перекрёстная статистика формы')
                     for r in source.execute('SELECT * FROM rounds WHERE event_id=?',(e['id'],)).fetchall():
                         for vote in source.execute('SELECT DISTINCT question_index,choice FROM votes WHERE round_id=?',(r['id'],)):
                             if not 0<=vote['question_index']<len(qs) or not 0<=vote['choice']<len(qs[vote['question_index']]['options']): fail(422,'Неверный индекс ответа')
@@ -847,6 +859,7 @@ def cross_export(eid:int):
         w.writerow(['Этап','Вопрос группы','Группа','Вопрос распределения','Ответ','Количество','Доля внутри группы (%)','Размер группы'])
         for r in c.execute('SELECT * FROM rounds WHERE event_id=? ORDER BY position',(eid,)):
             d=cross_results(c,r['id'],qs,ac['first'],ac['second'])
+            if d is None:fail(409,'Связь ответов ещё не рассчитана. Дождитесь синхронизации.')
             for i,row in enumerate(d['matrix']):
                 for j,n in enumerate(row):
                     w.writerow([safe(r['name']),safe(a['question']),safe(a['options'][i]['label']),safe(b['question']),safe(b['options'][j]['label']),n,f"{n*100/d['totals'][i] if d['totals'][i] else 0:.2f}",d['totals'][i]])
@@ -1068,6 +1081,9 @@ def yf_sync(eid, *, automatic_revision=None):
             row = external_source(c, eid)
             if not row:
                 return False
+            spec=json.loads(row['spec'])
+            ac=analysis_config(c,eid,spec)
+            pair=(ac['first'],ac['second']) if ac else None
             if automatic_revision is not None:
                 active = c.execute('SELECT active_event FROM settings WHERE id=1').fetchone()[0]
                 if eid != active or not row['enabled'] or row['revision'] != automatic_revision:
@@ -1077,8 +1093,8 @@ def yf_sync(eid, *, automatic_revision=None):
         try:
             if not creds or creds['org'] != row['org']:
                 raise yf.FormsError('Нет подключения к организации формы')
-            aggregate = yf.aggregate(creds['org'], creds['token'], row['form_id'], json.loads(row['spec']),
-                                     row['date_from'], row['date_to'])
+            aggregate = yf.aggregate(creds['org'], creds['token'], row['form_id'], spec,
+                                     row['date_from'], row['date_to'], **({'pair':pair} if pair else {}))
         except yf.FormsError as exc:
             aggregate = None
             error = str(exc)
@@ -1165,9 +1181,17 @@ def yf_update_structure(eid:int,v:YandexRefresh):
                     opt['color']=yf.option_color(next_color)
                     used.add(opt['color']);next_color+=1
         qs=[{'question':q['label'],'options':q['options'],'description':'Множественный выбор: доля ответивших' if q['multi'] else '', 'confirm':False,'multi':q['multi']} for q in spec]
+        # Map the selected analysis pair by stable question IDs before recomputing.
+        with db() as c:
+            ac=analysis_config(c,eid,old)
+        new_ids=[q['id'] for q in spec]
+        mapped=None
+        if len(spec)>=2:
+            previous_ids=[old[ac[k]]['id'] for k in ('first','second')] if ac else []
+            mapped=dict(first=new_ids.index(previous_ids[0]),second=new_ids.index(previous_ids[1]),chart=ac['chart']) if len(previous_ids)==2 and all(x in new_ids for x in previous_ids) else dict(first=0,second=1,chart='stack')
         # Fetch complete statistics before writing. Never guess how old answer labels map.
         try:
-            aggregate=yf.aggregate(creds['org'],creds['token'],row['form_id'],spec,row['date_from'],row['date_to'])
+            aggregate=yf.aggregate(creds['org'],creds['token'],row['form_id'],spec,row['date_from'],row['date_to'],**({'pair':(mapped['first'],mapped['second'])} if mapped else {}))
         except yf.FormsError as exc:
             fail(502,'Мероприятие не изменено: '+str(exc))
         except (ValueError,TypeError,KeyError,IndexError):
@@ -1190,6 +1214,13 @@ def yf_update_structure(eid:int,v:YandexRefresh):
                 order.extend(i for i,qid in enumerate(new_ids) if qid not in old_by_id)
                 if not order:order=list(range(len(spec)))
             cfg.update(order=order,slides=[])
+            # If the pair changes during network I/O, reject instead of mixing configurations.
+            if analysis_config(c,eid,old)!=ac:fail(409,'Пара вопросов изменилась. Повторите обновление.')
+            c.execute('DELETE FROM analysis_config WHERE event_id=?',(eid,))
+            if mapped:
+                c.execute('INSERT INTO analysis_config VALUES(?,?,?,?)',(eid,mapped['first'],mapped['second'],mapped['chart']))
+            else:
+                c.execute("UPDATE settings SET display='live' WHERE active_event=? AND display='analysis'",(eid,))
             c.execute('UPDATE events SET question=?,options=?,questions=? WHERE id=?',
                       (qs[0]['question'],json.dumps(qs[0]['options'],ensure_ascii=False),json.dumps(qs,ensure_ascii=False),eid))
             revision=uuid4().hex
@@ -1239,6 +1270,12 @@ def yf_refresh_order(eid:int):
             qs[i]['options']=[qs[i]['options'][j] for j in order]
             counts=aggregate['results'][i]['counts']
             aggregate['results'][i]['counts']=[counts[j] for j in order]
+        cross=aggregate.get('cross')
+        if cross:
+            first,second=cross['pair']
+            matrix,totals=cross['matrix'],cross['totals']
+            cross['matrix']=[[matrix[i][j] for j in orders[second]] for i in orders[first]]
+            cross['totals']=[totals[i] for i in orders[first]]
         c.execute('UPDATE events SET options=?,questions=? WHERE id=?',
                   (json.dumps(qs[0]['options'],ensure_ascii=False),json.dumps(qs,ensure_ascii=False),eid))
         c.execute('UPDATE yandex_source SET spec=?,aggregate=?,revision=? WHERE event_id=?',
@@ -1246,14 +1283,17 @@ def yf_refresh_order(eid:int):
         audit(c,'Обновление порядка вариантов Яндекс Форм',eid)
     return {'changed':True}
 
+def yf_enqueue(c,eid):
+    c.execute("""INSERT INTO yandex_sync_jobs(event_id,request_id,state,requested)
+        VALUES(?,?,'queued',?) ON CONFLICT(event_id) DO UPDATE SET
+        request_id=excluded.request_id,state='queued',requested=excluded.requested,finished=NULL""",
+        (eid, uuid4().hex, time.time()))
+
 @app.post('/api/admin/yandex/events/{eid}/sync',dependencies=[Depends(admin)])
 def yf_manual(eid:int):
     with db(True) as c:
         if not external_source(c,eid):fail(404,'Подключение не найдено')
-        c.execute("""INSERT INTO yandex_sync_jobs(event_id,request_id,state,requested)
-            VALUES(?,?,'queued',?) ON CONFLICT(event_id) DO UPDATE SET
-            request_id=excluded.request_id,state='queued',requested=excluded.requested,finished=NULL""",
-            (eid, uuid4().hex, time.time()))
+        yf_enqueue(c,eid)
     return {'queued':True}
 
 def yf_sync_pending(stop):
