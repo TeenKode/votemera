@@ -152,6 +152,20 @@ with tempfile.TemporaryDirectory() as d:
             expect(display.get_by_role('heading',name='Связь ответов')).to_be_visible()
             expect(display.locator('.cross-table')).to_be_visible()
             expect(display.locator('.external-cross-panel')).to_contain_text('Один участник может входить в несколько групп')
+            a.get_by_role('button',name='Экран результатов',exact=True).click()
+            a.get_by_label('Режим отображения').select_option('projector')
+            a.get_by_role('button',name='Сохранить оформление').click()
+            expect(display.locator('body')).to_have_attribute('data-display-style','projector')
+            expect(display.locator('.cross-table')).to_be_visible()
+            assert display.locator('.cross-table tbody tr').count()<=3
+            assert display.locator('.cross-table thead th').count()<=4
+            assert display.locator('.heat-cell strong').first.evaluate('(e)=>parseFloat(getComputedStyle(e).fontSize)')>=28
+            expect(display.locator('footer')).not_to_be_visible()
+            a.get_by_label('Режим отображения').select_option('standard')
+            a.get_by_role('button',name='Сохранить оформление').click()
+            expect(display.locator('body')).to_have_attribute('data-display-style','standard')
+            expect(display.locator('footer')).to_be_visible()
+            a.get_by_role('button',name='Обзор',exact=True).click()
             a.locator('[data-section=overview] [data-display-mode=hidden]').click()
             expect(display.get_by_role('heading',name='Результаты пока скрыты')).to_be_visible()
             assert not errors,errors
