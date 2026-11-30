@@ -723,3 +723,88 @@ def test_hide_zero_display_settings(client):
         assert public['display_hide_zero'] is enabled and public['display_hide_zero_threshold']==threshold
     for invalid in (6,201):
         assert client.put('/api/admin/settings',headers=AUTH,json={**cfg,'display_hide_zero_threshold':invalid}).status_code==422
+
+
+@pytest.mark.parametrize('widget,sort,source,labels',[
+    ('radio','natural',None,['Первый','Второй']),
+    ('radio','sort',{},['А','Б','В']),
+    ('dropdown','shuffle',{'name':'survey_question_choice','params':[]},['А','Б']),
+    ('radio','',None,['Единственный']),
+    ('checkbox','shuffle',None,['А','Б']),
+])
+def test_yandex_fixed_choice_order_and_single_option(client,monkeypatch,widget,sort,source,labels):
+    sid='d'*24
+    items=[{'label':label,'id':i+1} for i,label in enumerate(labels)]
+    def request(org,token,path,params=None):
+        if path=='/v1/surveys':return {'result':[]}
+        if path.endswith('/questions'):
+            return {'pages':[{'items':[{'id':10,'label':'Да или нет','type':'boolean'},{'id':11,'label':'Выберите ответ','type':'enum','widget':widget,'modify_choices':sort,'data_source':source,'items':items,'validators':[{'type':'single'}]}]}]}
+        if '/answers' in path:
+            return {'columns':[{'id':10},{'id':11}],'answers':[{'id':1,'data':[{'value':True},{'value':[{'label':labels[-1]}]}]},{'id':2,'data':[{'value':False},{'value':labels[0]}]}]}
+        return {}
+    monkeypatch.setattr(a.yf,'request',request)
+    assert client.put('/api/admin/yandex',headers=AUTH,json={'org':'123456','token':'mock-token-123'}).is_success
+    questions=client.get('/api/admin/yandex/forms/'+sid,headers=AUTH).json()['questions']
+    assert all(q['supported'] for q in questions)
+    assert questions[1]['multi'] is False
+    assert [o['label'] for o in questions[1]['options']]==labels
+    response=client.post('/api/admin/yandex/events',headers=AUTH,json={'form_id':sid,'title':'Опрос','questions':[10,11]})
+    assert response.is_success,response.text
+    e=response.json()
+    assert a.yf_sync(e['id'])
+    assert client.post('/api/admin/control',headers=AUTH,json={'event':e['id'],'round':e['round'],'opened':False,'display':'live'}).is_success
+    results=client.get('/api/state').json()['event']['rounds'][0]['results']
+    counts=[0]*len(labels);counts[0]+=1;counts[-1]+=1
+    assert results==[{'counts':[1,1],'total':2},{'counts':counts,'total':2}]
+    backup=client.get('/api/admin/backup',headers=AUTH)
+    assert client.post('/api/admin/restore',headers=AUTH,content=backup.content).is_success
+
+def test_yandex_unsupported_reasons():
+    import yandex_forms as yf
+    base={'type':'enum','items':[{'label':'А'},{'label':'Б'}]}
+    for q,reason in [
+        ({'type':'string'},'Неподдерживаемый тип вопроса'),
+        ({**base,'data_source':{'name':'city'}},'Динамический источник вариантов'),
+        ({**base,'items':[]},'Нет заданных вариантов ответа'),
+        ({**base,'items':[{'label':'А'},{'label':'А'}]},'Есть повторяющиеся названия вариантов'),
+        ({**base,'items':[{'label':' '}]},'Есть пустые названия вариантов'),
+    ]:
+        assert yf.question_options(q)[1]==reason
+
+
+def test_yandex_refresh_order_preserves_counts_colors_and_exports(client,monkeypatch):
+    import csv,io
+    sid='e'*24
+    labels=['В','А','Б','Г','Д','Е','Ж']
+    order=list(labels)
+    def request(org,token,path,params=None):
+        if path=='/v1/surveys':return {'result':[]}
+        if path.endswith('/questions'):return {'pages':[{'items':[{'id':10,'label':'Вопрос','type':'enum','widget':'radio','modify_choices':'natural','items':[{'id':labels.index(v)+1 if v in labels else 99,'label':v} for v in order]}]}]}
+        if '/answers' in path:return {'columns':[{'id':10}],'answers':[{'id':i,'data':[{'value':v}]} for i,v in enumerate(['В','В','Ж','А'],1)]}
+        return {}
+    monkeypatch.setattr(a.yf,'request',request)
+    assert client.put('/api/admin/yandex',headers=AUTH,json={'org':'123456','token':'mock-token-123'}).is_success
+    e=client.post('/api/admin/yandex/events',headers=AUTH,json={'form_id':sid,'title':'Порядок формы','questions':[10]}).json()
+    eid=e['id'];path=f'/api/admin/yandex/events/{eid}/order'
+    assert a.yf_sync(eid)
+    assert client.post('/api/admin/control',headers=AUTH,json={'event':eid,'round':e['round'],'opened':False,'display':'live'}).is_success
+    def snapshot():return client.get('/api/state').json()['event']
+    before=snapshot()
+    assert [o['label'] for o in before['questions'][0]['options']]==labels
+    colors={o['label']:o['color'] for o in before['questions'][0]['options']}
+    assert before['rounds'][0]['results'][0]['counts']==[2,1,0,0,0,0,1]
+    assert client.post(path).status_code==401
+    assert client.post(path,headers=AUTH).json()=={'changed':False}
+    order[:]=['Ж','Е','Д','Г','Б','А','В']
+    assert client.post(path,headers=AUTH).json()=={'changed':True}
+    after=snapshot()
+    assert [o['label'] for o in after['questions'][0]['options']]==order
+    assert {o['label']:o['color'] for o in after['questions'][0]['options']}==colors
+    assert after['rounds'][0]['results'][0]=={'counts':[1,0,0,0,0,1,2],'total':4}
+    assert a.yf_sync(eid)
+    assert snapshot()['rounds'][0]['results'][0]==after['rounds'][0]['results'][0]
+    rows=list(csv.reader(io.StringIO(client.get(f'/api/admin/export/{eid}',headers=AUTH).content.decode('utf-8-sig')),delimiter=';'))
+    assert [r[3] for r in rows[1:]]==order
+    order[0]='Новый вариант'
+    assert client.post(path,headers=AUTH).status_code==409
+    assert snapshot()['questions']==after['questions']

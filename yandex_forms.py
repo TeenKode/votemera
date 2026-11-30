@@ -49,18 +49,41 @@ def list_forms(org,token,search='',offset=0):
     rows=data.get('result')
     if not isinstance(rows,list):raise FormsError('Нет списка форм в ответе API')
     return [{'id':form_id(x['id']),'name':str(x.get('name') or x['id'])[:120],'published':bool(x.get('is_published'))} for x in rows]
+def question_options(q):
+    """Fixed enum choices remain valid regardless of their presentation order."""
+    kind=q.get('type')
+    if kind=='boolean':return ['Да','Нет'],''
+    if kind!='enum':return [],'Неподдерживаемый тип вопроса'
+    source=q.get('data_source')
+    if isinstance(source,dict):
+        if source.get('name') not in (None,'','survey_question_choice') or source.get('params'):
+            return [],'Динамический источник вариантов'
+    elif source not in (None,'','survey_question_choice'):
+        return [],'Динамический источник вариантов'
+    items=q.get('items')
+    if not isinstance(items,list):return [],'API не вернул список вариантов'
+    labels=[x.get('label') for x in items if isinstance(x,dict)]
+    if len(labels)!=len(items) or any(not isinstance(x,str) for x in labels):
+        return [],'Некорректная структура вариантов в API'
+    if not labels:return [],'Нет заданных вариантов ответа'
+    if len(labels)>MAX_OPTIONS:return labels,'Более 200 вариантов — превышен лимит импорта'
+    if any(not x.strip() for x in labels):return labels,'Есть пустые названия вариантов'
+    if any(len(x)>MAX_OPTION_LABEL for x in labels):return labels,'Название варианта длиннее 300 символов'
+    if len(set(labels))!=len(labels):return labels,'Есть повторяющиеся названия вариантов'
+    # Sorting/shuffling changes only the order in the respondent UI, not the answer values.
+    return labels,''
+
 def questions(org,token,sid):
     data=request(org,token,'/v1/surveys/'+form_id(sid)+'/questions')
     result=[]
     for page in data.get('pages',[]):
         for q in page.get('items',[]):
             if not isinstance(q,dict) or q.get('hidden'):continue
-            kind=q.get('type'); widget=q.get('widget','radio')
-            items=q.get('items') or []
-            labels=[str(x.get('label','')) for x in items if isinstance(x,dict)]
-            if kind=='boolean': labels=['Да','Нет']
-            supported=kind=='boolean' or (kind=='enum' and not q.get('data_source') and not q.get('modify_choices') and 2<=len(labels)<=MAX_OPTIONS and len(set(labels))==len(labels) and all(0<len(x)<=MAX_OPTION_LABEL and x.strip() for x in labels))
-            result.append({'id':int(q['id']),'label':str(q.get('label') or 'Вопрос')[:300],'kind':kind,'multi':widget=='checkbox' and not any(v.get('type')=='single' for v in q.get('validators',[]) if isinstance(v,dict)),'supported':supported,'option_count':len(labels),'options':[{'label':x,'color':option_color(i)} for i,x in enumerate(labels)] if supported else []})
+            kind=q.get('type'); widget=q.get('widget') or 'radio'
+            labels,reason=question_options(q)
+            validators=q.get('validators') or []
+            multi=kind=='enum' and widget=='checkbox' and not any(v.get('type')=='single' for v in validators if isinstance(v,dict))
+            result.append({'id':int(q['id']),'label':str(q.get('label') or 'Вопрос')[:300],'kind':kind,'widget':widget,'multi':multi,'supported':not reason,'unsupported_reason':reason,'option_count':len(labels),'options':[{'label':x,'color':option_color(i)} for i,x in enumerate(labels)] if not reason else []})
     return result
 def validate_date(value):
     if not value:return ''

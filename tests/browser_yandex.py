@@ -15,7 +15,7 @@ def request(org,token,path,params=None):
     if org!='bpf2c65rqcl8abcdefgh' or token!='mock-token-123':raise yf.FormsError('Нет доступа')
     if path=='/v1/users/me/':return {'id':1}
     if path=='/v1/surveys':return {'result':[{'id':SID,'name':'Тестовая форма','is_published':True}]}
-    if path.endswith('/questions'):return {'pages':[{'items':[{'id':10,'label':'Используете ИИ?','type':'enum','widget':'checkbox','items':[{'label':'Да'},{'label':'Нет'}]+[{'label':f'Вариант {i}'} for i in range(3,15)]},{'id':11,'label':'ФИО','type':'string'}]}]}
+    if path.endswith('/questions'):return {'pages':[{'items':[{'id':10,'label':'Используете ИИ?','type':'enum','widget':'checkbox','modify_choices':'shuffle','items':[{'label':'Да'},{'label':'Нет'}]+[{'label':f'Вариант {i}'} for i in range(3,15)]},{'id':11,'label':'ФИО','type':'string'},{'id':12,'label':'Один вариант','type':'enum','widget':'radio','modify_choices':'natural','items':[{'label':'А'},{'label':'Б'}]},{'id':13,'label':'Один пункт','type':'enum','widget':'radio','items':[{'label':'Единственный'}]}]}]}
     if '/answers' in path:
         mode=Path(os.environ['YF_TEST_MODE']).read_text().strip()
         rows=[] if mode=='empty' else [{'id':1,'data':[{'value':['Да','Нет']}]},{'id':2,'data':[{'value':['Да','Вариант 14']}]}]
@@ -53,6 +53,9 @@ with tempfile.TemporaryDirectory() as d:
             a.get_by_role('button',name='Загрузить формы').click()
             expect(a.get_by_label('Название импортируемого опроса')).to_have_value('Тестовая форма')
             expect(a.get_by_role('checkbox',name='ФИО')).to_be_disabled()
+            expect(a.get_by_role('checkbox',name='Один вариант',exact=True)).to_be_enabled()
+            expect(a.get_by_role('checkbox',name='Один пункт',exact=True)).to_be_enabled()
+            expect(a.get_by_text('Неподдерживаемый тип вопроса · тип API: string',exact=False)).to_be_visible()
             a.get_by_role('checkbox',name='Используете ИИ?').check()
             a.get_by_role('button',name='Создать из формы').click()
             expect(a.locator('[data-section=integrations] .management-row').filter(has_text='Тестовая форма')).to_be_visible()
@@ -66,6 +69,7 @@ with tempfile.TemporaryDirectory() as d:
             mode.write_text('base')
             expect(display.locator('.total-number')).to_have_text('2',timeout=20000)
             expect(display.locator('.metric')).to_have_count(3)
+            expect(display.locator('.metric-label span')).to_have_text(['Да','Нет','Вариант 14'])
             expect(display.locator('.metric').filter(has_text='Вариант 14').locator('.count')).to_have_text('1')
             expect(display.locator('.metric').filter(has_text='Вариант 3')).to_have_count(0)
             expect(a.locator('.overview-long-options .overview-metric')).to_have_count(3,timeout=10000)
@@ -73,10 +77,12 @@ with tempfile.TemporaryDirectory() as d:
             expect(display.locator('.total-number')).to_have_text('3',timeout=20000)
             expect(display.locator('.metric').filter(has_text='Вариант 9').locator('.count')).to_have_text('1')
             expect(display.locator('.metric')).to_have_count(4)
+            expect(display.locator('.metric-label span')).to_have_text(['Да','Нет','Вариант 9','Вариант 14'])
             expect(a.locator('.overview-long-options .overview-metric')).to_have_count(4,timeout=10000)
             a.get_by_role('button',name='Экран результатов',exact=True).click()
             expect(a.get_by_label('Скрывать варианты без голосов в длинных списках')).to_be_checked()
             a.get_by_label('Скрывать варианты без голосов в длинных списках').uncheck()
+            a.get_by_label('Автопереключение, секунд (0 — вручную)').fill('0')
             a.get_by_role('button',name='Сохранить оформление').click()
             expect(display.locator('.option-page-label')).to_contain_text('из 14')
             a.get_by_role('button',name='Обзор',exact=True).click()
@@ -84,16 +90,22 @@ with tempfile.TemporaryDirectory() as d:
             expect(display.locator('.option-page-label')).to_contain_text('из 14')
             for _ in range(7):
                 if display.locator('.metric').filter(has_text='Вариант 14').count():break
+                previous=display.locator('.option-page-label').inner_text()
                 display.get_by_role('button',name='Следующая страница').click()
+                expect(display.locator('.option-page-label')).not_to_have_text(previous)
             last=display.locator('.metric').filter(has_text='Вариант 14')
             expect(last.locator('.count')).to_have_text('1')
             expect(a.locator('.overview-long-options')).to_contain_text('Вариант 14')
             display.set_viewport_size({'width':390,'height':844})
+            # Wait for the responsive page plan, not the pre-resize DOM.
+            expect(display.locator('.display-nav')).to_contain_text('/ 4')
             expect(display.locator('.option-page-label')).to_contain_text('из 14')
             assert display.locator('.metric').count()<=4
             for _ in range(7):
                 if display.locator('.metric').filter(has_text='Вариант 14').count():break
+                previous=display.locator('.option-page-label').inner_text()
                 display.get_by_role('button',name='Следующая страница').click()
+                expect(display.locator('.option-page-label')).not_to_have_text(previous)
             expect(display.locator('.metric').filter(has_text='Вариант 14').locator('.count')).to_have_text('1')
             display.set_viewport_size({'width':1280,'height':720})
             expect(a.locator('.overview-kpi').filter(has_text='Получено анкет').locator('strong')).to_have_text('3')

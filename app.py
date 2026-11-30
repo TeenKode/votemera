@@ -217,7 +217,7 @@ class ImportedOption(BaseModel):
 
 class ImportedQuestion(BaseModel):
     question: str = Field(min_length=1,max_length=300)
-    options: list[ImportedOption] = Field(min_length=2,max_length=200)
+    options: list[ImportedOption] = Field(min_length=1,max_length=200)
     description: str = Field(default='',max_length=300)
     multi: bool = False
 
@@ -1110,6 +1110,48 @@ def yf_settings(eid:int,v:YandexSettings):
             c.execute('UPDATE yandex_source SET aggregate=?,last_sync=NULL,error=? WHERE event_id=?',(json.dumps(empty),'Период изменён; требуется синхронизация',eid))
         c.execute('UPDATE yandex_source SET interval=?,enabled=?,revision=?,date_from=?,date_to=? WHERE event_id=?',(v.interval,int(v.enabled),uuid4().hex,start,end,eid))
     return {'ok':True}
+
+@app.post('/api/admin/yandex/events/{eid}/order',dependencies=[Depends(admin)])
+def yf_refresh_order(eid:int):
+    """Refresh only order of existing choices, keeping cached counts and colors aligned."""
+    creds=yf_require()
+    with db() as c:
+        row=external_source(c,eid)
+        if not row:fail(404,'Подключение не найдено')
+        if creds['org']!=row['org']:fail(409,'Нет подключения к организации формы')
+        old_spec=json.loads(row['spec'])
+    available={q['id']:q for q in yf_call(yf.questions,creds['org'],creds['token'],row['form_id'])}
+    orders=[]
+    for q in old_spec:
+        current=available.get(q['id'])
+        if not current or not current['supported'] or current['multi']!=q['multi'] or current['kind']!=q['kind']:
+            fail(409,'Структура вопроса изменилась. Создайте новое мероприятие из формы.')
+        old_indices={o['label']:i for i,o in enumerate(q['options'])}
+        labels=[o['label'] for o in current['options']]
+        if len(labels)!=len(old_indices) or set(labels)!=set(old_indices):
+            fail(409,'Состав вариантов изменился. Создайте новое мероприятие из формы.')
+        orders.append([old_indices[label] for label in labels])
+    changed=any(order!=list(range(len(order))) for order in orders)
+    with db(True) as c:
+        latest=external_source(c,eid)
+        if not latest or latest['revision']!=row['revision'] or (yf_credentials() or {}).get('revision')!=creds['revision']:
+            fail(409,'Настройки изменились. Повторите обновление порядка.')
+        if not changed:return {'changed':False}
+        # Read latest aggregate inside the write lock; a concurrent sync may have completed
+        # since metadata was requested. Changing revision rejects any older in-flight sync.
+        event=c.execute('SELECT * FROM events WHERE id=?',(eid,)).fetchone()
+        qs=questions(event);spec=json.loads(latest['spec']);aggregate=json.loads(latest['aggregate'])
+        for i,order in enumerate(orders):
+            spec[i]['options']=[spec[i]['options'][j] for j in order]
+            qs[i]['options']=[qs[i]['options'][j] for j in order]
+            counts=aggregate['results'][i]['counts']
+            aggregate['results'][i]['counts']=[counts[j] for j in order]
+        c.execute('UPDATE events SET options=?,questions=? WHERE id=?',
+                  (json.dumps(qs[0]['options'],ensure_ascii=False),json.dumps(qs,ensure_ascii=False),eid))
+        c.execute('UPDATE yandex_source SET spec=?,aggregate=?,revision=? WHERE event_id=?',
+                  (json.dumps(spec,ensure_ascii=False),json.dumps(aggregate),uuid4().hex,eid))
+        audit(c,'Обновление порядка вариантов Яндекс Форм',eid)
+    return {'changed':True}
 
 @app.post('/api/admin/yandex/events/{eid}/sync',dependencies=[Depends(admin)])
 def yf_manual(eid:int):
