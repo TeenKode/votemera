@@ -182,6 +182,59 @@ function renderVote(){
 }
 async function send(v){if(busy)return;busy=true;pending=v;saveDraft();clearTimeout(idleTimer);main.querySelectorAll('button').forEach(b=>b.disabled=true);try{await api('/api/ballot','POST',v);clearDraft();main.replaceChildren(add(el('div','center wait'),el('div','success','✓'),el('h1','',state.settings.thank_you),el('p','muted','Терминал скоро будет готов к следующему участнику')));setTimeout(()=>{busy=false;renderVote()},state.settings.cooldown)}catch(e){busy=false;if(e.status===409||e.status===422){clearDraft()}else if(e.status===423){deviceLocked=true;heartbeat()}else if(e.status===403){key='';sessionStorage.removeItem('votemera-key')}if(pending)saveDraft();toast(e.message||'Не удалось подтвердить голос');renderVote()}}
 let displayPage=0,displayPageScope='',rotateTimer=null,crossPage=0,crossScope='',crossTimer=null;
+function externalCrossPages(s,r){
+ const ac=s.event.analysis,d=r.cross;
+ if(!d?.total||!ac)return [{rows:[],cols:[]}];
+ const a=s.event.questions[ac.first],b=s.event.questions[ac.second],filter=q=>s.settings.display_hide_zero!==false&&q.options.length>=(s.settings.display_hide_zero_threshold??7);
+ const rows=a.options.map((_,i)=>i).filter(i=>!filter(a)||d.totals[i]>0);
+ const cols=b.options.map((_,j)=>j).filter(j=>!filter(b)||d.matrix.some(row=>row[j]>0));
+ const pages=[],width=fitStage?.clientWidth||innerWidth,small=width<650,heat=ac.chart==='heatmap';
+ const rowLimit=heat?(small?3:5):2,colLimit=small?3:6;
+ for(let i=0;i<rows.length;i+=rowLimit)for(let j=0;j<cols.length;j+=colLimit)pages.push({rows:rows.slice(i,i+rowLimit),cols:cols.slice(j,j+colLimit)});
+ return pages.length?pages:[{rows:[],cols:[]}];
+}
+function externalCrossPanel(s,r,page){
+ const ac=s.event.analysis,a=s.event.questions[ac.first],b=s.event.questions[ac.second],d=r.cross;
+ const panel=el('section','question-group cross-panel external-cross-panel');
+ panel.append(add(el('div','cross-top'),el('h2','',r.name),el('span','muted',d?'Связанных анкет: '+d.total:'Ожидание синхронизации')));
+ if(!d){panel.append(el('p','notice','Связь ответов ещё не рассчитана. Дождитесь синхронизации Яндекс Форм.'));return panel}
+ if(!d.total){panel.append(el('p','muted','Нет анкет с ответами на оба вопроса.'));return panel}
+ const {rows,cols}=page;
+ if(ac.chart==='heatmap'){
+  const table=el('table','cross-table'),header=el('tr');header.append(el('th','','Группа'));
+  for(const j of cols){const h=el('th','',b.options[j].label);h.scope='col';header.append(h)}
+  table.append(add(el('thead'),header));const body=el('tbody');
+  for(const i of rows){const tr=el('tr'),h=el('th','',a.options[i].label+' · '+d.totals[i]);h.scope='row';tr.append(h);
+   for(const j of cols){const n=d.matrix[i][j],share=pct(n,d.totals[i]),cell=el('td','heat-cell');cell.style.background='color-mix(in srgb, '+b.options[j].color+' '+Math.round(share*.45)+'%, var(--bg))';cell.append(el('strong','',d.totals[i]?fmt(share)+'%':'—'),el('small','',n+' чел.'));tr.append(cell)}body.append(tr)}
+  table.append(body);panel.append(add(el('div','cross-scroll'),table));
+ }else{
+  for(const i of rows){const group=el('div','cross-group');group.append(add(el('div','cross-top'),el('strong','',a.options[i].label),el('span','muted',d.totals[i]+' чел.')));
+   for(const j of cols){const n=d.matrix[i][j],share=pct(n,d.totals[i]),bar=el('div','bar'),fill=el('div','segment');fill.style.background=b.options[j].color;fill.style.width=share+'%';bar.append(fill);group.append(add(el('div','overview-metric'),el('span','',b.options[j].label),el('strong','',n+' · '+(d.totals[i]?fmt(share)+'%':'—'))),bar)}
+   panel.append(group)}
+ }
+ panel.append(el('p','muted cross-note','Доли среди ответивших на оба вопроса внутри группы.'+(a.multi?' Один участник может входить в несколько групп.':'')+(b.multi?' Сумма долей может превышать 100%.':'')+(d.unpaired?' Без пары ответов: '+d.unpaired+'.':'')+' Связь не доказывает причинность.'));
+ return panel
+}
+function externalCrossView(s,r,index,onPage){
+ const pages=externalCrossPages(s,r),n=Math.min(index,pages.length-1),view=el('div','external-cross-view');
+ if(pages.length>1){const prev=btn('‹',()=>onPage((n+pages.length-1)%pages.length)),next=btn('›',()=>onPage((n+1)%pages.length));prev.setAttribute('aria-label','Предыдущая страница связей');next.setAttribute('aria-label','Следующая страница связей');view.append(add(el('div','display-nav'),prev,el('span','muted','Страница '+(n+1)+' / '+pages.length),next))}
+ view.append(externalCrossPanel(s,r,pages[n]));return view
+}
+function renderExternalCross(s){
+ clearInterval(rotateTimer);const ac=s.event.analysis,r=s.event.rounds.find(r=>r.id===s.round);
+ main.className='display-main cross-main';
+ if(!ac||!r){clearInterval(crossTimer);crossTimer=null;main.replaceChildren(el('h1','','Связь ответов'),el('p','muted','Для анализа необходимо два вопроса.'));return}
+ const pages=externalCrossPages(s,r),scope=JSON.stringify(['external',s.event.id,ac,s.event.questions,pages,s.settings.display_rotate]);
+ if(scope!==crossScope){crossScope=scope;crossPage=0;clearInterval(crossTimer);crossTimer=null}
+ crossPage=Math.min(crossPage,pages.length-1);
+ const sig=JSON.stringify([scope,crossPage,r.cross,s.external?.stale]);if(main.dataset.sig===sig)return;main.dataset.sig=sig;
+ const a=s.event.questions[ac.first],b=s.event.questions[ac.second];
+ main.replaceChildren(add(el('div','display-heading'),add(el('div'),el('div','eyebrow','Яндекс Формы · '+s.event.title),el('h1','','Связь ответов'))),add(el('div','cross-pair'),add(el('div'),el('small','muted','ГРУППИРОВКА'),el('h2','',a.question)),el('span','cross-arrow','→'),add(el('div'),el('small','muted','РАСПРЕДЕЛЕНИЕ'),el('h2','',b.question))));
+ if(s.external.stale)main.append(el('p','notice','Показаны последние сохранённые результаты'));
+ const go=n=>{crossPage=n;renderDisplay()};
+ main.append(externalCrossView(s,r,crossPage,go));
+ if(!crossTimer&&pages.length>1&&s.settings.display_rotate>0)crossTimer=setInterval(()=>go((crossPage+1)%pages.length),s.settings.display_rotate*1000);
+}
 function crossPanel(s,r){
  const ac=s.event.analysis, a=s.event.questions[ac.first],b=s.event.questions[ac.second],d=r.cross;
  const panel=el('section','question-group cross-panel');panel.append(add(el('div','cross-top'),el('h2','',r.name),el('span','muted',`Анкет: ${d?.total??0}`)));
@@ -243,9 +296,13 @@ function analyticsOverview(parent,s){
  let crossUpdate=()=>{};
  if(s.event.analysis){
   const detail=el('details','panel overview-details');detail.append(el('summary','','Перекрёстный анализ'),el('p','muted','Сравнение ответов внутри групп. Выберите два разных вопроса.'));parent.append(detail);
+  if(s.external)detail.append(el('p','muted','Связи пересчитываются при синхронизации. При множественном выборе один участник может входить в несколько групп, доли могут превышать 100% в сумме.'));
   const ac=s.event.analysis,opts=s.event.questions.map((q,i)=>[i,(i+1)+'. '+q.question]),a=select(detail,'Группировать по вопросу',opts,ac.first),b=select(detail,'Анализировать ответы на вопрос',opts,ac.second),chart=select(detail,'Визуализация',[['stack','Групповые шкалы'],['heatmap','Тепловая таблица']],ac.chart),preview=el('div','cross-rounds');
   detail.append(add(el('div','actions'),btn('Сохранить пару вопросов',()=>{if(a.value===b.value)return toast('Выберите два разных вопроса');action('/api/admin/analysis/'+s.event.id,'PUT',{first:+a.value,second:+b.value,chart:chart.value})},''),btn('Экспорт перекрёстной аналитики CSV',()=>downloadAdmin('/api/admin/cross-export/'+s.event.id,'votemera-cross.csv'))),preview);
-  let crossSig='';crossUpdate=f=>{if(f.event?.id!==s.event.id||!f.event.analysis)return;const sig=JSON.stringify([f.event.analysis,f.event.rounds.map(r=>[r.id,r.cross])]);if(sig===crossSig)return;crossSig=sig;preview.replaceChildren(...f.event.rounds.map(r=>crossPanel(f,r)))};
+  let crossSig='',externalPage=0,externalScope='';crossUpdate=f=>{if(f.event?.id!==s.event.id||!f.event.analysis)return;const sig=JSON.stringify([f.event.analysis,f.event.questions,f.event.rounds.map(r=>[r.id,r.cross]),f.settings.display_hide_zero,f.settings.display_hide_zero_threshold]);if(sig===crossSig)return;crossSig=sig;
+   if(f.external){const r=f.event.rounds[0],scope=JSON.stringify([f.event.analysis,externalCrossPages(f,r)]);if(scope!==externalScope){externalScope=scope;externalPage=0}const drawPage=n=>{externalPage=n;preview.replaceChildren(externalCrossView(f,r,n,drawPage))};drawPage(externalPage)}
+   else preview.replaceChildren(...f.event.rounds.map(r=>crossPanel(f,r)))};
+ 
   if(sessionStorage.getItem('votemera-cross-open')==='1')detail.open=true;detail.addEventListener('toggle',()=>sessionStorage.setItem('votemera-cross-open',detail.open?'1':'0'));
  }
  draw();crossUpdate(s);
@@ -256,7 +313,7 @@ function scenarioState(s){const p=s?.event?.presentation;const active=s?.display
 function renderDisplay(){
  let s=scenarioState(state);
  if(!s?.event){main.replaceChildren(el('h1','center','Ожидание мероприятия'));return}
- if(['analysis','analysis_compare'].includes(s.display)){renderCross(s);return}
+ if(['analysis','analysis_compare'].includes(s.display)){if(s.external)renderExternalCross(s);else renderCross(s);return}
  clearInterval(crossTimer);crossTimer=null;crossScope='';
  const qs=s.event.questions, allRounds=s.display==='compare'?s.event.rounds:s.event.rounds.filter(r=>r.id===s.round);
  const comparison=allRounds.length>1?[allRounds[0],allRounds.at(-1)]:null;
@@ -502,7 +559,7 @@ function displayModePanel(parent,s,quick=false){
  const panel=el('section','panel display-mode-panel');parent.append(panel);panel.append(el('h2','','Что сейчас на экране'),el('p','muted','Режим меняется сразу, не открывая и не закрывая голосование.'));
  const status=el('p','notice'),options=el('div','display-mode-options');panel.append(status,options);
  let fresh=s,busy=false;
- const allowed=DISPLAY_MODES.filter(([id])=>s.external?['live','hidden'].includes(id):!id.startsWith('analysis')||!!s.event.analysis);
+ const allowed=DISPLAY_MODES.filter(([id])=>s.external?(['live','hidden'].includes(id)||id==='analysis'&&!!s.event.analysis):!id.startsWith('analysis')||!!s.event.analysis);
  for(const [id,name,desc] of allowed){const button=btn('',async()=>{if(busy)return;busy=true;options.querySelectorAll('button').forEach(b=>b.disabled=true);try{const r=await action('/api/admin/live','PATCH',{display:id},false);if(r){const next=await r.json();if(next.event_id!==s.event.id){await loadAdmin();return}adminState={...adminState,...next};updateAdminLive(adminState)}}finally{busy=false;if(adminState?.event?.id===s.event.id)options.querySelectorAll('button').forEach(b=>b.disabled=false)}},'secondary display-mode-option');button.dataset.displayMode=id;button.append(el('strong','',name),el('small','muted',desc));options.append(button)}
  const actions=add(el('div','actions'),btn('Открыть экран в новой вкладке',()=>window.open(pageUrl('display'),'_blank','noopener')));if(quick)actions.append(btn('Настроить отображение',()=>showAdminSection('display')));panel.append(actions);
  const update=f=>{if(f.event?.id!==s.event.id){status.textContent='Мероприятие изменилось · обновите админку';options.querySelectorAll('button').forEach(b=>b.disabled=true);return}fresh=f;status.textContent='Сейчас: '+(DISPLAY_MODES.find(x=>x[0]===f.display)?.[1]||f.display);for(const button of options.children){const active=button.dataset.displayMode===f.display;button.classList.toggle('selected',active);button.setAttribute('aria-pressed',String(active))}};
@@ -556,7 +613,7 @@ function deviceOptions(x){dialogForm('Настройка терминала',d=>
 function qrPanel(parent){const panel=el('section','panel');parent.append(panel);panel.append(el('h2','','QR-код подключения'),el('p','muted','Код содержит только ссылку, ключ вводится отдельно.'));const input=field(panel,'Адрес терминала',location.origin+'/vote');const img=el('img','qr-image');img.hidden=true;panel.append(img,add(el('div','actions'),btn('Показать QR-код',async()=>{try{const r=await api('/api/admin/qr?url='+encodeURIComponent(input.value),'GET',undefined,true);const reader=new FileReader();reader.onload=()=>{img.src=reader.result;img.hidden=false};reader.readAsDataURL(await r.blob())}catch(e){toast(e.message)}}),btn('Открыть терминал',()=>window.open(pageUrl('vote'),'_blank','noopener'))))}
 function diagnosticPanel(parent){const panel=el('section','panel'),output=el('div','management-list');parent.append(panel);panel.append(el('h2','','Проверка перед мероприятием'),el('p','muted','Проверка сервера, базы и подключений. Изображение и касание проверяются на самих устройствах.'),output,add(el('div','actions'),btn('Проверить',async()=>{try{const d=await(await api('/api/admin/diagnostics','GET',undefined,true)).json();output.replaceChildren(...[['База данных',d.database_ok?'Исправна':'Ошибка'],['Свободное место',(d.disk_free/1073741824).toFixed(1)+' ГБ'],['Терминалы онлайн',d.terminals],['Экраны результатов онлайн',d.displays],['Защита терминалов',d.access_required?'По ключам':'Без ключей'],['Служба обновления',d.update],['Версия',d.version],['Последняя резервная копия',d.backup?d.backup.state+' · '+new Date(d.backup.time*1000).toLocaleString('ru-RU'):'Ещё не создана']].map(([k,v])=>add(el('div','management-row'),el('strong','',k),el('span','',String(v)))))}catch(e){toast(e.message)}},''),btn('Проверить экран',()=>window.open(pageUrl('display'),'_blank','noopener')),btn('Проверить терминал',()=>window.open(pageUrl('vote'),'_blank','noopener'))))}
 function auditPanel(parent){const panel=el('section','panel'),list=el('div','management-list');parent.append(panel);panel.append(el('h2','','Журнал действий'),btn('Обновить журнал',async()=>{try{const d=await(await api('/api/admin/audit','GET',undefined,true)).json();list.replaceChildren(...d.entries.map(x=>add(el('div','management-row'),add(el('div','management-meta'),el('strong','',x.action),el('span','muted',x.detail)),el('span','muted',new Date(x.created*1000).toLocaleString('ru-RU')))));if(!d.entries.length)list.append(el('p','muted','Записей пока нет'))}catch(e){toast(e.message)}}),list)}
-function renderPresenter(){const s=adminState;if(s.external){clearInterval(adminPoll);main.className='admin presenter';main.replaceChildren(el('h1','','Пульт ведущего · Яндекс Формы'),el('p','muted',s.event.title),add(el('div','actions'),btn('Показать',()=>action('/api/admin/live','PATCH',{display:'live'}),''),btn('Скрыть',()=>action('/api/admin/live','PATCH',{display:'hidden'})),btn('Админка',()=>location.href=pageUrl('admin'))));return}clearInterval(adminPoll);main.className='admin presenter';main.replaceChildren(el('h1','','Пульт ведущего'));const current=el('div','panel'),controls=el('div','panel'),preview=el('div','panel');main.append(current,controls,preview);
+function renderPresenter(){const s=adminState;if(s.external){clearInterval(adminPoll);main.className='admin presenter';main.replaceChildren(el('h1','','Пульт ведущего · Яндекс Формы'),el('p','muted',s.event.title),add(el('div','actions'),btn('Показать',()=>action('/api/admin/live','PATCH',{display:'live'}),''),...(s.event.analysis?[btn('Связь ответов',()=>action('/api/admin/live','PATCH',{display:'analysis'}))]:[]),btn('Скрыть',()=>action('/api/admin/live','PATCH',{display:'hidden'})),btn('Админка',()=>location.href=pageUrl('admin'))));return}clearInterval(adminPoll);main.className='admin presenter';main.replaceChildren(el('h1','','Пульт ведущего'));const current=el('div','panel'),controls=el('div','panel'),preview=el('div','panel');main.append(current,controls,preview);
  const apply=async patch=>{if(await action('/api/admin/live','PATCH',patch,false))await loadAdmin()};
  const update=f=>{current.replaceChildren(el('div','eyebrow',f.opened?'Голосование открыто':'Голосование закрыто'),el('h2','',f.event.title),el('p','muted',f.event.rounds.find(r=>r.id===f.round)?.name||''),el('p','',f.opened&&f.deadline?'Осталось '+countdownText(f.deadline):''));preview.replaceChildren(el('h2','','Предпросмотр результатов'),...f.event.rounds.map(r=>add(el('div','management-row'),el('strong','',r.name),el('span','',String(r.total)+' анкет'))));const active=f.event.rounds.find(r=>r.id===f.round);if(active?.results)for(const [i,q] of f.event.questions.entries()){const res=active.results[i],group=el('div','presenter-preview');group.append(el('strong','',q.question));q.options.forEach((o,j)=>{const n=res.counts[j],bar=el('div','bar'),seg=el('div','segment');seg.style.background=o.color;seg.style.width=pct(n,res.total)+'%';bar.append(seg);group.append(add(el('div','management-heading'),el('span','',o.label),el('span','muted',n+' · '+fmt(pct(n,res.total))+'%')),bar)});preview.append(group)}};
  update(s);const round=select(controls,'Этап',s.event.rounds.map(r=>[r.id,r.name]),s.round),duration=field(controls,'Таймер, минут',0,'number');duration.min=0;duration.max=1440;const screen=select(controls,'Экран результатов',[['live','Текущий этап'],['compare','Сравнение'],['analysis','Перекрёстный анализ'],['analysis_compare','Сравнение аналитики'],['presentation','Сценарий'],['hidden','Скрыть']],s.display);
