@@ -183,3 +183,5 @@ body[data-mode=display][data-connection=offline] .screen-stage:after{content:'Н
 @media(max-width:600px){.overview-charts,.display-config-grid{grid-template-columns:minmax(0,1fr)}.question-order-row{flex-wrap:wrap}.question-order-row .check{flex-basis:calc(100% - 40px)}.question-order-row .actions{margin-left:auto}.display-mode-options{grid-template-columns:minmax(0,1fr)}}
 
 .overview-long-options{max-height:340px;overflow:auto;overscroll-behavior:contain;padding-right:8px;scrollbar-gutter:stable}.option-page-label{margin:0;font-size:clamp(13px,2vmin,20px);font-variant-numeric:tabular-nums}.screen-stage .result-stats .metric-label{min-width:0}.screen-stage .result-stats .metric-label span{overflow-wrap:anywhere}.overview-long-options:focus-visible{outline:2px solid var(--accent)}
+
+.yandex-refresh-questions{max-height:50vh;overflow:auto;min-width:0;overscroll-behavior:contain;padding:0 4px}.yandex-refresh-questions .management-meta{min-width:0;overflow-wrap:anywhere}.yandex-refresh-questions input[type=checkbox]{flex:0 0 auto}.yandex-refresh-questions .management-row{align-items:center}
