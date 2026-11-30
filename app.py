@@ -217,7 +217,7 @@ class ImportedOption(BaseModel):
 
 class ImportedQuestion(BaseModel):
     question: str = Field(min_length=1,max_length=300)
-    options: list[ImportedOption] = Field(min_length=2,max_length=200)
+    options: list[ImportedOption] = Field(min_length=1,max_length=200)
     description: str = Field(default='',max_length=300)
     multi: bool = False
 

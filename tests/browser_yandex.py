@@ -15,7 +15,7 @@ def request(org,token,path,params=None):
     if org!='bpf2c65rqcl8abcdefgh' or token!='mock-token-123':raise yf.FormsError('Нет доступа')
     if path=='/v1/users/me/':return {'id':1}
     if path=='/v1/surveys':return {'result':[{'id':SID,'name':'Тестовая форма','is_published':True}]}
-    if path.endswith('/questions'):return {'pages':[{'items':[{'id':10,'label':'Используете ИИ?','type':'enum','widget':'checkbox','items':[{'label':'Да'},{'label':'Нет'}]+[{'label':f'Вариант {i}'} for i in range(3,15)]},{'id':11,'label':'ФИО','type':'string'}]}]}
+    if path.endswith('/questions'):return {'pages':[{'items':[{'id':10,'label':'Используете ИИ?','type':'enum','widget':'checkbox','modify_choices':'shuffle','items':[{'label':'Да'},{'label':'Нет'}]+[{'label':f'Вариант {i}'} for i in range(3,15)]},{'id':11,'label':'ФИО','type':'string'},{'id':12,'label':'Один вариант','type':'enum','widget':'radio','modify_choices':'natural','items':[{'label':'А'},{'label':'Б'}]},{'id':13,'label':'Один пункт','type':'enum','widget':'radio','items':[{'label':'Единственный'}]}]}]}
     if '/answers' in path:
         mode=Path(os.environ['YF_TEST_MODE']).read_text().strip()
         rows=[] if mode=='empty' else [{'id':1,'data':[{'value':['Да','Нет']}]},{'id':2,'data':[{'value':['Да','Вариант 14']}]}]
@@ -53,6 +53,9 @@ with tempfile.TemporaryDirectory() as d:
             a.get_by_role('button',name='Загрузить формы').click()
             expect(a.get_by_label('Название импортируемого опроса')).to_have_value('Тестовая форма')
             expect(a.get_by_role('checkbox',name='ФИО')).to_be_disabled()
+            expect(a.get_by_role('checkbox',name='Один вариант',exact=True)).to_be_enabled()
+            expect(a.get_by_role('checkbox',name='Один пункт',exact=True)).to_be_enabled()
+            expect(a.get_by_text('Неподдерживаемый тип вопроса · тип API: string',exact=False)).to_be_visible()
             a.get_by_role('checkbox',name='Используете ИИ?').check()
             a.get_by_role('button',name='Создать из формы').click()
             expect(a.locator('[data-section=integrations] .management-row').filter(has_text='Тестовая форма')).to_be_visible()
